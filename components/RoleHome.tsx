@@ -4,7 +4,7 @@ import { Workspace } from "./Workspace";
 import { useEffect, useState } from "react";
 
 import { loadDraft } from "@/lib/idb";
-import { loadReports } from "@/lib/load-reports";
+import { loadReport, type TaskSummary } from "@/lib/load-reports";
 import { practiceFor } from "@/lib/organizer";
 import type { Profile } from "@/lib/professions";
 import type { Task } from "@/lib/types";
@@ -25,19 +25,23 @@ export function RoleHome({
   callNumber?: string;
 }) {
   const pack = practiceFor(profile.profession);
-  const [task, set] = useState<Task>();
+  const [task, set] = useState<TaskSummary>();
 
   useEffect(() => {
     let current = 0;
     let waiting = false;
+    let checking = false;
     async function refresh() {
+      if (checking) return;
+      checking = true;
       const run = ++current;
+      const request = loadReport(pack.id, true).catch(() => undefined);
       const draft = await loadDraft<Task>(pack.id).catch(() => undefined);
       if (run !== current) return;
       if (run === 1 && draft?.packVersion === pack.version) set(draft);
-      const reports = await loadReports(false).catch(() => undefined);
-      if (!reports && run > 1) return;
-      const remote = reports?.find((r) => r.task.id === pack.id)?.task;
+      const remote = await request;
+      checking = false;
+      if (remote === undefined && run > 1) return;
       if (run !== current) return;
       const latest =
         remote && remote.sharedVersion !== draft?.sharedVersion
@@ -116,22 +120,22 @@ export function RoleHome({
       progress={task?.stepStatus}
       current={closed || ready ? undefined : next.id}
     >
-      <a href="/app/organizer">All task packs</a>
-      <a href="/app?view=previous">
+      <Link prefetch={false} href="/app/organizer">All task packs</Link>
+      <Link prefetch={false} href="/app?view=previous">
         {profile.profession === "Doctor"
           ? "Clinical case notes"
           : profile.profession === "Maintenance technician"
             ? "Equipment inspections"
             : "Previous handovers"}
-      </a>
-      {reviewer && <a href="/app/review">Review inbox</a>}
+      </Link>
+      {reviewer && <Link prefetch={false} href="/app/review">Review inbox</Link>}
       {callNumber && <a href={"tel:" + callNumber}>Call copilot</a>}
       <details>
         <summary>More options</summary>
         <div>
-          <a href="/app/settings">Settings</a>
-          <a href="/app/evaluation">Voice lab</a>
-          <a href="/app/audit">Audit trail</a>
+          <Link prefetch={false} href="/app/settings">Settings</Link>
+          <Link prefetch={false} href="/app/evaluation">Voice lab</Link>
+          <Link prefetch={false} href="/app/audit">Audit trail</Link>
         </div>
       </details>
     </Workspace>

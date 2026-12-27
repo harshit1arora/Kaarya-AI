@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import {
   Eye,
@@ -52,7 +53,7 @@ export function AccountFrame({
             </div>
           </div>
           <nav aria-label="Account">
-            <a
+            <Link prefetch={false}
               href="/app/profile"
               aria-current={!settings ? "page" : undefined}
               onClick={(e) => {
@@ -61,8 +62,8 @@ export function AccountFrame({
             >
               <UserRound />
               Profile
-            </a>
-            <a
+            </Link>
+            <Link prefetch={false}
               href="/app/settings"
               aria-current={settings ? "page" : undefined}
               onClick={(e) => {
@@ -76,7 +77,7 @@ export function AccountFrame({
             >
               <SlidersHorizontal />
               Settings
-            </a>
+            </Link>
           </nav>
           <form
             action="/api/logout"

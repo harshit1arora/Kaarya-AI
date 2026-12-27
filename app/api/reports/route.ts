@@ -42,7 +42,22 @@ export async function GET(req: Request) {
     return json({ error: "Account changed. Reload this page." }, 403);
   const queue = new URL(req.url).searchParams.get("queue") === "1";
   if (queue && !(await canReview(user))) return json({}, 403);
-  const cursor = new URL(req.url).searchParams.get("cursor") || undefined;
+  const params = new URL(req.url).searchParams;
+  const id = params.get("task");
+  if (id !== null) {
+    // Worker lookups are always scoped to the authenticated account.
+    if (queue || !validId(id)) return json({}, 400);
+    const row = await read("reports/" + user.id + "/" + id + ".json");
+    if (!row) return json({ task: null });
+    const { owner, task } = row.record;
+    if (owner !== user.id || task.id !== id || !parseReport(task)) return json({}, 422);
+    if (params.get("summary") === "1") {
+      const { packVersion, sharedVersion, state, stepStatus, currentStepId, changeRequest, reviewer } = task;
+      return json({ task: { packVersion, sharedVersion, state, stepStatus, currentStepId, changeRequest, reviewer } });
+    }
+    return json({ task });
+  }
+  const cursor = params.get("cursor") || undefined;
   const page = await list({
     prefix: queue ? "reports/" : "reports/" + user.id + "/",
     cursor,

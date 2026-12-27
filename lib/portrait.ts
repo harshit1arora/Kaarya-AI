@@ -28,7 +28,7 @@ export function gesture({ at = 0, duration = 0, turn = 0 }: Articulation) {
     t < 0.38 ? smooth(t / 0.38) : t < 0.54 ? 1 : 1 - smooth((t - 0.54) / 0.46);
   return ((turn + cycle) % 2 ? -1 : 1) * rise;
 }
-export function portrait(ctx: CanvasRenderingContext2D, size: number, role: Profession = "Doctor") {
+export function portrait(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, size: number, role: Profession = "Doctor") {
   const pixels = ctx.createImageData(size, size),
     rgba = pixels.data,
     depth = new Float32Array(size * size);

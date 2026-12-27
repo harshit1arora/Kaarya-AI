@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import {
   ArrowUp,
@@ -108,9 +109,9 @@ export function VoiceRoom({
       <div className="room-top">
         <div className="room-context">
           {backHref ? (
-            <a href={backHref} aria-label={backLabel} title={backLabel}>
+            <Link prefetch={false} href={backHref} aria-label={backLabel} title={backLabel}>
               <ArrowLeft />
-            </a>
+            </Link>
           ) : (
             <button
               type="button"
