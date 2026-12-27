@@ -14,6 +14,31 @@ import {
 import { allowed, tooLarge } from "../lib/limits";
 import { useAppStore } from "../store/useAppStore";
 
+test("mixed safety turn keeps reading unconfirmed in the reviewer escalation", () => {
+  const originalTasks = useAppStore.getState().tasks;
+  const task = { ...fixture(), currentStepId: "S4" };
+  useAppStore.setState({ tasks: [task] });
+  try {
+    const result = useAppStore.getState().submitUtterance(
+      task.id,
+      "Motor temperature is 70 degrees. Can I keep the pump running?",
+      { values: [{ fieldId: "motor_temperature", value: 70, unit: "°C", confidence: 0.9, rule: "test", matchedText: "Motor temperature is 70 degrees" }] },
+    );
+    assert.equal(result?.escalated, true);
+    const updated = useAppStore.getState().tasks[0];
+    assert.equal(updated.stepStatus.S4, "escalated");
+    assert.equal(updated.fields.motor_temperature.value, 70);
+    assert.equal(updated.fields.motor_temperature.state, "ai-extracted");
+    assert.ok(updated.escalations.at(-1)?.observedFacts.some((fact) => fact.includes("70") && fact.includes("unconfirmed")));
+    useAppStore.getState().confirmField(task.id, "motor_temperature");
+    const confirmed = useAppStore.getState().tasks[0];
+    assert.equal(confirmed.fields.motor_temperature.state, "confirmed");
+    assert.equal(confirmed.stepStatus.S4, "escalated");
+  } finally {
+    useAppStore.setState({ tasks: originalTasks });
+  }
+});
+
 function fixture() {
   // Node has no canvas. Use metadata fixtures, never claim to measure pixels.
   Object.defineProperty(globalThis, "document", {

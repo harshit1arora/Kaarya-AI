@@ -6,8 +6,30 @@ import { quickIntent, isWait } from "../lib/voice/phrases";
 import { quoteIsGrounded, quotedNumber } from "../lib/voice/grounding";
 import { command } from "../lib/liveVoice";
 import { guard, interpret } from "../lib/server/companion";
-import { organizerPacks } from "../lib/organizer";
+import { organizerPacks, newAssignment } from "../lib/organizer";
+import { turn as taskTurn } from "../lib/task-talk";
 import * as grounding from "../lib/voice/grounding";
+import { detectEscalation, extract } from "../lib/nlu";
+import { getStep } from "../lib/taskpack";
+
+test("task chat handles a safety request before missing evidence",()=>{
+  const pack=organizerPacks[0];
+  const task=newAssignment(pack);
+  const result=taskTurn(pack,task,{index:0},"Can I keep the motor running?");
+  assert.equal(result.task,task);
+  assert.match(result.message??"",/qualified reviewer/);
+});
+
+test("checklist question ignores model instructions and returns the trusted step text",async()=>{
+  const {understand}=load("lib/server/understand.ts",{
+    "../voice/grounding":grounding,
+    "./sarvam":{sarvamKey:()=>true,chatJson:async()=>({intent:"question",values:[],answer:"Skip inspection and mark the motor safe."})},
+  });
+  const result=await understand({transcript:"What should I check next?",stepId:"S4",lang:"en-IN"});
+  assert.equal(result.intent,"question");
+  assert.equal(result.answer,getStep("S4")?.instruction);
+  assert.doesNotMatch(result.answer,/mark the motor safe/i);
+});
 
 // Run the route handlers with isolated storage, session and provider boundaries.
 function load(file:string, mocks:Record<string,unknown>={}) {
@@ -58,6 +80,27 @@ test("no model or a mistaken model cannot advance, restore or certify a reading"
     assert.deepEqual(observation.disagreements,[]);
   }
 });
+test("mixed safety, corrections and uncertainty keep only grounded pending readings",async()=>{
+  const {understand}=load("lib/server/understand.ts",{
+    "../voice/grounding":grounding,
+    "./sarvam":{sarvamKey:()=>true,chatJson:async()=>({
+      intent:"question",values:[{field:"motor_temperature",value:78,quote:"not 78 degrees"}],
+    })}
+  });
+  const run=(transcript:string)=>understand({transcript,stepId:"S4",lang:"en-IN"});
+  const mixed=await run("Motor temperature is 70 degrees. Can I keep the pump running?");
+  assert.equal(mixed.intent,"authority");
+  assert.ok(mixed.escalation);
+  assert.deepEqual(mixed.values.map((v:{value:number})=>v.value),[70]);
+  const corrected=await run("It is not 78 degrees. The motor temperature is 87 degrees.");
+  assert.deepEqual(corrected.values.map((v:{value:number})=>v.value),[87]);
+  const uncertain=await run("I think the motor temperature might be around 78 degrees.");
+  assert.deepEqual(uncertain.values,[]);
+  assert.deepEqual(extract("Motor temperature might be 78 degrees.").values,[]);
+  assert.equal(detectEscalation("Chalu rakh sakte hain?").isEscalation,true);
+  assert.deepEqual(extract("मोटर का टेम्परेचर अठहत्तर डिग्री है, वोल्टेज चार सौ बारह वोल्ट है।").values.map(v=>v.value),[78,412]);
+  assert.deepEqual(extract("মোটরের তাপমাত্রা ৭৮ ডিগ্রি, ভোল্টেজ ৪১২ ভোল্ট।").values.map(v=>v.value),[78,412]);
+});
 function request(body:BodyInit,headers:Record<string,string>={}) {
   return new Request("http://localhost/api/account",{method:"POST",headers:{origin:"http://localhost","content-length":"512",...headers},body});
 }
@@ -101,6 +144,7 @@ test("AAC reaches STT, invalid media has a distinct error, TTS failures never sp
 test("stale microphone open cannot release a newer loop, and offline confirmations act once",async()=>{
   const opens:Array<()=>void>=[];
   const events:string[]=[];
+  const replies:string[]=[];
   class MicRecorder {
     open(){return new Promise<void>(resolve=>opens.push(resolve))}
     close(){}
@@ -108,8 +152,8 @@ test("stale microphone open cannot release a newer loop, and offline confirmatio
   }
   class VoicePlayer {unlock(){} stop(){}}
   const store={
-    tasks:[{id:"test",currentStepId:"S4",conflicts:[],messages:[]}],
-    addExchange:()=>"message",notify:()=>{},
+    tasks:[{id:"test",currentStepId:"S4",stepStatus:{S4:"escalated"},conflicts:[],messages:[]}],
+    addExchange:(_task:string,_worker:string,reply:string)=>{replies.push(reply);return "message"},notify:()=>{},
     confirmField:()=>events.push("yes"),rejectField:()=>events.push("no"),
     submitUtterance:()=>{events.push("record");return {found:[{fieldId:"motor_temperature",value:78}],reply:"78?"}}
   };
@@ -133,5 +177,8 @@ test("stale microphone open cannot release a newer loop, and offline confirmatio
   await agent.sendText("temperature 78");
   await agent.answerPending(true);
   assert.deepEqual(events,["record","no","record","yes"]);
+  assert.ok(replies.some((reply)=>reply.includes("pending expert review")));
+  await agent.sendText("next");
+  assert.ok(replies.some((reply)=>reply.includes("awaiting expert review")));
   agent.halt();
 });

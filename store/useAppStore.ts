@@ -575,7 +575,7 @@ export const useAppStore = create<AppState>()(
               : null;
 
         const fields = { ...t.fields };
-        for (const v of esc ? [] : found) {
+        for (const v of found) {
           const spec = getField(v.fieldId);
           if (!spec) continue;
           const prev = fields[v.fieldId];
@@ -657,7 +657,7 @@ export const useAppStore = create<AppState>()(
               .filter((f) => f.value !== null && f.value !== "")
               .map(
                 (f) =>
-                  `${getField(f.fieldId)?.label ?? f.fieldId}: ${f.value}${f.unit ? ` ${f.unit}` : ""} (${f.evidenceId ?? "no evidence"})`,
+                  `${getField(f.fieldId)?.label ?? f.fieldId}: ${f.value}${f.unit ? ` ${f.unit}` : ""} (${f.evidenceId ?? "no evidence"}; ${f.state === "ai-extracted" ? "unconfirmed" : f.state})`,
               ),
             unresolvedIssues: nextTask.conflicts
               .filter((c) => !c.resolved)

@@ -224,6 +224,10 @@ export function useVoiceAgent(opts: { taskId: string; lang: LangCode; liveApi: b
       if (intent === "confirm_yes" && pend.length) {
         for (const p of pend) store.confirmField(taskId, p.fieldId);
         setPending([]);
+        if (task()?.stepStatus?.[stepId] === "escalated") {
+          const text = hi ? "रीडिंग की पुष्टि हो गई है। सुरक्षा निर्णय विशेषज्ञ समीक्षा के लिए रुका है।" : "Reading confirmed. The safety decision is still pending expert review.";
+          return { text, messageId: store.addExchange(taskId, transcript, text, { kind: "escalation" }) };
+        }
         const left = missingLabels(task()!, stepId, l);
         let text = hi ? "धन्यवाद, पुष्टि हो गई।" : "Thank you, confirmed.";
         text += left.length
@@ -265,6 +269,10 @@ export function useVoiceAgent(opts: { taskId: string; lang: LangCode; liveApi: b
       }
 
       if (intent === "next_step") {
+        if (t.stepStatus?.[stepId] === "escalated") {
+          const text = hi ? "इस चरण के लिए विशेषज्ञ समीक्षा ज़रूरी है।" : "This step is awaiting expert review.";
+          return { text, messageId: store.addExchange(taskId, transcript, text, { kind: "escalation" }) };
+        }
         if (pend.length) {
           const text = hi ? "पहले पिछला मान पुष्टि करें: हाँ या नहीं?" : "Please confirm the last value first: yes or no?";
           return { text, messageId: store.addExchange(taskId, transcript, text, { kind: "confirmation" }) };
@@ -334,7 +342,7 @@ export function useVoiceAgent(opts: { taskId: string; lang: LangCode; liveApi: b
         engine: u?.engine ?? "rules",
       });
       if (!r) return null;
-      setPending(!r.escalated && r.found.length ? r.found.map((v) => ({ fieldId: v.fieldId, value: v.value, unit: v.unit })) : []);
+      setPending(r.found.length ? r.found.map((v) => ({ fieldId: v.fieldId, value: v.value, unit: v.unit })) : []);
       if (r.escalated) notify(hi ? "विशेषज्ञ को भेजा गया" : "Escalated to a qualified expert", "warn");
       return { text: r.reply, messageId: r.messageId };
     },

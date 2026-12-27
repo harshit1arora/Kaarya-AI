@@ -9,6 +9,8 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "eval:voice": "node scripts/voice-eval.mjs",
+    "eval:guardrails": "node scripts/guardrail-eval.mjs",
+    "eval:audio-guardrails": "node scripts/audio-guardrail-eval.mjs",
     "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {

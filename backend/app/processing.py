@@ -121,6 +121,8 @@ def _number(raw: str) -> float | None:
 
 
 def extract_fields(text: str, pack: TaskPackSpec, step_id: str) -> list[dict]:
+    if re.search(r"\b(?:might|maybe|perhaps|approximately|around)\b|शायद|लगभग", text, re.IGNORECASE):
+        return []
     found = []
     for field in pack.fields:
         if field.stepId != step_id or field.sourceKind == "calculated":

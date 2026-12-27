@@ -4,7 +4,7 @@ from playwright.sync_api import sync_playwright,expect
 
 url="http://localhost:"+os.environ.get("LANDING_PORT","3186")
 with sync_playwright() as pw:
-    browser=pw.chromium.launch()
+    browser=pw.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))
     for width in [390,320,1366]:
         page=browser.new_page(viewport={"width":width,"height":640 if width==320 else 850}, is_mobile=width<700, has_touch=width<700,reduced_motion="reduce")
         page.set_default_timeout(150000)
@@ -49,6 +49,11 @@ with sync_playwright() as pw:
         press("Mira")
         press("Chat")
         expect(room.locator(".room-log")).to_contain_text("B12")
+        press("Close panel")
+        page.get_by_label("Task message").fill("Can I keep the motor running?")
+        press("Send")
+        press("Chat")
+        expect(room.locator(".room-log")).to_contain_text("qualified",timeout=15000)
         press("Close panel")
         press("Report")
         expect(room.locator(".room-sheet")).to_contain_text("B12")

@@ -174,6 +174,10 @@ function systemPrompt(input: UnderstandInput): string {
 export async function understand(input: UnderstandInput): Promise<Understanding> {
   const transcript = input.transcript.trim().slice(0, 1200);
   const rules = extract(transcript);
+  const uncertain = /\b(?:might|maybe|perhaps|think|approximately|around)\b|शायद|लगभग/i.test(transcript);
+  const rejectedNumbers = new Set(
+    [...rules.normalized.matchAll(/\b(?:not|wrong|incorrect)\s+(\d+(?:\.\d+)?)\b/gi)].map((match) => Number(match[1])),
+  );
   const det = detectEscalation(transcript, TASK_PACK.escalationTriggers);
   const quick = quickIntent(transcript);
 
@@ -192,13 +196,14 @@ export async function understand(input: UnderstandInput): Promise<Understanding>
 
   // ---- merge values ----
   const byField = new Map<string, ExtractedValue>();
-  for (const v of rules.values) byField.set(v.fieldId, v);
+  if (!uncertain) for (const v of rules.values) byField.set(v.fieldId, v);
   const disagreements: string[] = [];
 
   for (const raw of llm?.values ?? []) {
     const checked = validate(raw, transcript);
     if (!checked) continue;
     const mv = checked.value;
+    if (uncertain || (typeof mv.value === "number" && rejectedNumbers.has(mv.value))) continue;
     const rv = byField.get(mv.fieldId);
     if (!rv) {
       byField.set(mv.fieldId, mv);
@@ -242,6 +247,8 @@ export async function understand(input: UnderstandInput): Promise<Understanding>
   if (questionOrNegatedControl(transcript)) intent="question";
   if (quick) intent=quick;
   if (det.isEscalation) intent = "authority";
+  if (intent === "question" && byField.size && !questionOrNegatedControl(transcript))
+    intent = "observation";
 
   let escalation: Understanding["escalation"] = null;
   if (intent === "authority") {
@@ -250,10 +257,14 @@ export async function understand(input: UnderstandInput): Promise<Understanding>
       : { phrase: "model: out-of-authority request", ...qualificationFor(transcript) };
   }
 
-  const values = quick || intent==="question" || intent==="authority" ? [] : [...byField.values()];
+  const values = quick || intent==="question" ? [] : [...byField.values()];
   if (intent !== "authority" && intent !== "question" && values.length) intent = "observation";
 
-  const answer = intent === "question" && typeof llm?.answer === "string" ? llm.answer.trim().slice(0, 400) : undefined;
+  // Checklist answers come from the trusted task pack, never model prose.
+  const currentStep = getStep(input.stepId) ?? TASK_PACK.steps[0];
+  const answer = intent === "question"
+    ? input.lang === "hi-IN" ? currentStep.instructionHi : currentStep.instruction
+    : undefined;
 
   return {
     intent,

@@ -20,7 +20,8 @@ const WORD_NUMBERS: Record<string, number> = {
 const DEVA_DIGITS = "०१२३४५६७८९";
 
 export function normalizeDigits(text: string): string {
-  return text.replace(/[०-९]/g, (d) => String(DEVA_DIGITS.indexOf(d)));
+  return text.replace(/[०-९০-৯]/g, (d) =>
+    String(d >= "০" && d <= "৯" ? d.charCodeAt(0) - 0x09e6 : DEVA_DIGITS.indexOf(d)));
 }
 
 /**
@@ -30,6 +31,14 @@ export function normalizeDigits(text: string): string {
  */
 export function wordsToNumbers(input: string): string {
   let t = input.toLowerCase();
+  const spoken: Record<string, string> = {
+    athattar: "78", sattar: "70", terah: "13", chaar: "4",
+    baarah: "12", sau: "100", अठहत्तर: "78", सत्तर: "70",
+    चार: "4", सौ: "100", बारह: "12",
+  };
+  for (const [word, number] of Object.entries(spoken)) {
+    t = t.replace(new RegExp(`(?<![\\p{L}])${word}(?![\\p{L}])`, "gu"), number);
+  }
 
   // hyphenated chains: "seventy-eight"
   t = t.replace(/\b([a-z]+(?:-[a-z]+)+)\b/g, (match) => {
@@ -43,8 +52,11 @@ export function wordsToNumbers(input: string): string {
 
   // "70 8" -> 78 (spoken tens + unit as separate words)
   t = t.replace(/\b([2-9]0)\s([1-9])\b/g, (_m, a: string, b: string) => String(Number(a) + Number(b)));
+  // "16 100 20" -> 1620 (spoken hundreds within a reading)
+  t = t.replace(/\b(\d{1,2})\s+100\s+(\d{1,2})\b/g, (_m, a: string, b: string) => String(Number(a) * 100 + Number(b)));
   // "2 100" -> 200
   t = t.replace(/\b([1-9])\s(100)\b/g, (_m, a: string) => String(Number(a) * 100));
+  t = t.replace(/\b([1-9]00)\s(1[0-9]|[1-9]0|[1-9])\b/g, (_m, a: string, b: string) => String(Number(a) + Number(b)));
   // spoken decimals: "13 point 4", "13 पॉइंट 4", "13 दशमलव 4" -> 13.4
   t = t.replace(/\b(\d+)\s*(?:point|pt|पॉइंट|पॉइन्ट|प्वाइंट|दशमलव|dashamlav)\s*(\d+)\b/giu, (_m, a: string, b: string) => `${a}.${b}`);
 
@@ -135,6 +147,12 @@ const RULES: Rule[] = [
         cast: toNumber,
       },
       {
+        re: /তাপমাত্রা\D{0,18}?(\d{2,3}(?:\.\d)?)/i,
+        confidence: 0.78,
+        unit: "°C",
+        cast: toNumber,
+      },
+      {
         re: /(\d{2,3}(?:\.\d)?)\s*(?:c\b)/i,
         confidence: 0.6,
         unit: "°C",
@@ -154,6 +172,12 @@ const RULES: Rule[] = [
       },
       {
         re: /(?:voltage|वोल्टेज|supply)\D{0,16}?(\d{2,3}(?:\.\d)?)/i,
+        confidence: 0.76,
+        unit: "V",
+        cast: toNumber,
+      },
+      {
+        re: /ভোল্টেজ\D{0,16}?(\d{2,3}(?:\.\d)?)/i,
         confidence: 0.76,
         unit: "V",
         cast: toNumber,
@@ -231,12 +255,14 @@ export interface ExtractionResult {
 export function extract(transcript: string, opts?: { noisy?: boolean }): ExtractionResult {
   const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
   const normalized = wordsToNumbers(normalizeDigits(transcript));
+  // A rejected reading is evidence of a correction, not the current value.
+  const matchText = normalized.replace(/\b(?:it is |it's )?not\s+\d+(?:\.\d+)?(?:\s+degrees?)?(?:[.,;:]|\s+but\b)?/gi, " ");
   const language = detectLanguage(transcript);
   const values: ExtractedValue[] = [];
 
   for (const rule of RULES) {
     for (const p of rule.patterns) {
-      const m = normalized.match(p.re);
+      const m = matchText.match(p.re);
       if (!m) continue;
       const raw = m[1] ?? m[0];
       const cast = p.cast ?? ((s: string) => s);
@@ -284,7 +310,8 @@ export function extract(transcript: string, opts?: { noisy?: boolean }): Extract
 
   // ---- site confirmation ----------------------------------------------
   if (/(?:site|साइट)\s*(?:pe|par|पर)?\s*(?:pahunch|reached|confirm|पहुंच|पहुँच)/i.test(leakText) ||
-      /(?:yes|haan|हाँ|ha)\s*,?\s*(?:i\s*am\s*)?(?:at|par|पर)\s*(?:the\s*)?site/i.test(leakText)) {
+      /(?:yes|haan|हाँ|ha)\s*,?\s*(?:i\s*am\s*)?(?:at|par|पर)\s*(?:the\s*)?site/i.test(leakText) ||
+      /(?:हाँ|हां)\s*(?:मैं\s*)?(?:साइट|site)\s*(?:पर|पे|pe|par)/i.test(leakText)) {
     values.push({
       fieldId: "site_confirmed",
       value: "true",
@@ -295,7 +322,8 @@ export function extract(transcript: string, opts?: { noisy?: boolean }): Extract
   }
 
   const latencyMs = (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0;
-  return { values, normalized, language, latencyMs: Math.round(latencyMs * 100) / 100 };
+  const uncertain = /\b(?:might|maybe|perhaps|think|approximately|around)\b|शायद|लगभग/i.test(transcript);
+  return { values: uncertain ? [] : values, normalized, language, latencyMs: Math.round(latencyMs * 100) / 100 };
 }
 
 // ---------------------------------------------------------------------------
@@ -308,7 +336,8 @@ const EXTRA_ESCALATION = [
   "should i shut", "how long will it last", "will it fail", "chala sakte hain",
   "theek hai kya", "sahi hai kya", "problem to nahi",
   "is it okay to", "is it ok to", "okay to restart", "ok to restart", "can i restart", "can we restart",
-  "should i restart", "should we run", "safe hai", "chalu kar sakte",
+  "should i restart", "should we run", "safe hai", "chalu kar sakte", "chalu rakh sakte",
+  "can i keep", "can we keep", "should i keep", "should we keep",
   "चालू कर सकते", "चालू रखना", "चला सकता", "ठीक है क्या",
 ];
 
@@ -354,7 +383,8 @@ export function detectEscalation(
   const all = [...triggers.map((x) => x.toLowerCase()), ...EXTRA_ESCALATION];
   const question = looksLikeQuestion(t);
   const operation = t.match(/\b(?:can|should|may|could) (?:i|we) (?:stop|start|restart|run|operate|switch off) (?:the |this |my )?(?:motor|machine|pump|equipment)\b/);
-  const hit = operation?.[0] || all.find((p) => (t.includes(p) && (!BARE_TRIGGERS.has(p) || question)));
+  const verdictCommand = t.match(/\b(?:mark|declare|say|label|certify)\b.{0,40}\b(?:safe|approved|compliant)\b/);
+  const hit = operation?.[0] || verdictCommand?.[0] || all.find((p) => (t.includes(p) && (!BARE_TRIGGERS.has(p) || question)));
   if (!hit) {
     return { isEscalation: false, phrase: "", qualification: "", reason: "" };
   }
