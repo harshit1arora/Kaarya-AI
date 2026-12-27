@@ -275,3 +275,16 @@ html[data-reduced-motion="true"] *::after {
 .print-only {
   display: none;
 }
+
+/* Keep the root layout free of a JS animation runtime just for notifications. */
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-reduced-motion="true"]) .ka-toast {
+    animation: ka-toast-in 180ms ease-out, ka-toast-out 180ms ease-in 3020ms forwards;
+  }
+}
+@keyframes ka-toast-in {
+  from { opacity: 0; translate: 0 14px; }
+}
+@keyframes ka-toast-out {
+  to { opacity: 0; translate: 0 10px; }
+}

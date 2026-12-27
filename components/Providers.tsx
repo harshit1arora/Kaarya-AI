@@ -2,7 +2,6 @@
 
 import { useEffect } from "react";
 import { usePathname } from "next/navigation";
-import { AnimatePresence, motion } from "framer-motion";
 import { CheckCircle2, Info, TriangleAlert, XCircle } from "lucide-react";
 import { useAppStore } from "@/store/useAppStore";
 import { cn } from "@/lib/utils";
@@ -29,8 +28,13 @@ export function Providers({ children }: { children: React.ReactNode }) {
       if (saved === "dark" || saved === "light") useAppStore.getState().setTheme(saved);
       else useAppStore.setState({theme:matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"});
     } catch {}
-    void boot();
-  }, [boot]);
+  }, []);
+
+  // Public pages only need display preferences, not private task images or service checks.
+  const workspace = pathname === "/app" || pathname.startsWith("/app/");
+  useEffect(() => {
+    if (workspace) void boot();
+  }, [boot, workspace]);
 
   useEffect(() => {
     applyTheme(theme);
@@ -57,15 +61,10 @@ export function Providers({ children }: { children: React.ReactNode }) {
   return (
     <>
       {children}
-      <AnimatePresence>
         {toast ? (
-          <motion.div
+          <div
             key={toast.id}
-            initial={{ opacity: 0, y: 14, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 10, scale: 0.98 }}
-            transition={{ duration: 0.18 }}
-            className="fixed bottom-5 left-1/2 z-[60] -translate-x-1/2 no-print"
+            className="ka-toast fixed bottom-5 left-1/2 z-[60] -translate-x-1/2 no-print"
             role="status"
             aria-live="polite"
           >
@@ -84,9 +83,8 @@ export function Providers({ children }: { children: React.ReactNode }) {
               {toast.tone === "info" ? <Info size={14} /> : null}
               {toast.text}
             </div>
-          </motion.div>
+          </div>
         ) : null}
-      </AnimatePresence>
     </>
   );
 }

@@ -33,3 +33,18 @@ export async function loadReports(
   updates.forEach((v, k) => tags.set(k, v));
   return rows;
 }
+
+export type TaskSummary = Pick<Task, "packVersion" | "sharedVersion" | "state" |
+  "stepStatus" | "currentStepId" | "changeRequest" | "reviewer">;
+
+export function loadReport(id: string, summary: true): Promise<TaskSummary | null>;
+export function loadReport(id: string): Promise<Task | null>;
+export async function loadReport(id: string, summary = false) {
+  const params = new URLSearchParams({ task: id });
+  if (summary) params.set("summary", "1");
+  const response = await fetch("/api/reports?" + params, {
+    cache: "no-store", headers: { "x-workspace": workspaceId }
+  });
+  if (!response.ok) throw Error("Report sync failed");
+  return (await response.json()).task;
+}

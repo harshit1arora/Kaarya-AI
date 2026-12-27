@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {ReportBanner} from "./ReportBook";
 import { VoiceRoom } from "./VoiceRoom";
 import { MessageCircle, ListChecks, Volume2 } from "lucide-react";
@@ -11,7 +11,7 @@ import type { Articulation } from "@/lib/portrait";
 import { MUTE_KEY, companionSpeech, workerLang } from "@/lib/voice/workspace";
 import { Companion } from "./Companion";
 
-export const WorkProfile = createContext<Profile | null>(null);
+export { WorkProfile } from "./WorkProfile";
 
 type Line = { key: string; text: string };
 

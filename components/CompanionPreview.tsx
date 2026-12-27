@@ -1,7 +1,7 @@
 "use client";
 import { useRef, useState } from "react";
 import {
-  ArrowDownRight,
+  CirclePlay,
   ArrowRight,
   BriefcaseBusiness,
   ChevronDown,
@@ -20,6 +20,7 @@ import { professions, type Profession } from "@/lib/professions";
 import { Companion, KitPreview } from "./Companion";
 import { FieldPreview, type Example } from "./FieldPreview";
 import "./companion-preview.css";
+import { DeliveryFilm } from "./DeliveryFilm";
 
 const examples: Record<
   Profession,
@@ -155,8 +156,8 @@ export function CompanionPreview({ guestEnabled = true }: { guestEnabled?: boole
                   Try {person} <ArrowRight size={19} />
                 </button>
               </form>}
-              <a href="#preview">
-                See an example <ArrowDownRight size={17} />
+              <a href="#demo">
+                <CirclePlay size={20} /> Watch demo
               </a>
             </div>
             <small>
@@ -258,6 +259,7 @@ export function CompanionPreview({ guestEnabled = true }: { guestEnabled?: boole
           </label>
         </div>
       </section>
+      <DeliveryFilm />
       <FieldPreview key={role} role={role} sample={sample} />
     </>
   );
