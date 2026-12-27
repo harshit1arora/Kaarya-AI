@@ -433,6 +433,13 @@ body .rb-viewer img {
   background: var(--paper);
   padding: 10px 0;
 }
+/* Short cards stay beside the top of a long one instead of floating halfway down it. */
+.assignment-grid .rb-live {
+  align-items: start;
+}
+.assignment-grid .rb-live > .card {
+  margin-block: 0;
+}
 .rb-live .rb-files > div {
   display: grid;
   align-content: start;
