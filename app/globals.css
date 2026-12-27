@@ -241,6 +241,40 @@ html[data-reduced-motion="true"] *::after {
     size: A4;
     margin: 14mm 12mm;
   }
+  /* Paper is white, so dark-mode colours would print as pale text. */
+  html:root.dark {
+    --bg: #fff !important;
+    --surface: #fff !important;
+    --elevated: #f5f5f7 !important;
+    --fg: #2e2e38 !important;
+    --muted: #50505b !important;
+    --faint: #61616c !important;
+    --line: #dddde2 !important;
+    --line-strong: #93939c !important;
+    --primary: #2e2e38 !important;
+    --primary-soft: #fff9bf !important;
+    --saffron: #b45309 !important;
+    --saffron-soft: #fff1e6 !important;
+    --success: #059669 !important;
+    --success-soft: #e6f7f0 !important;
+    --warning: #b45309 !important;
+    --warning-soft: #fef3e2 !important;
+    --critical: #dc2626 !important;
+    --critical-soft: #feecec !important;
+    color-scheme: light !important;
+  }
+  /* The sidebar is hidden, so its grid column must go too. */
+  .worker-layout {
+    display: block !important;
+  }
+  .worker-content,
+  .report-extra {
+    max-width: none !important;
+    padding: 0 !important;
+  }
+  .report-extra > summary {
+    display: none !important;
+  }
   html,
   body {
     background: #fff !important;
