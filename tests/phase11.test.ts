@@ -112,6 +112,7 @@ test("authenticated companion route checks model output and handles downtime", a
         method: "POST",
         body,
         headers: {
+          origin: "http://localhost",
           "content-type": "application/json",
           "content-length": String(Buffer.byteLength(body)),
         },

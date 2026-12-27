@@ -1,4 +1,4 @@
-import {allowed,tooLarge} from "@/lib/limits";
+import {sharedAllowed,tooLarge} from "@/lib/limits";
 import { OAuth2Client } from "google-auth-library";
 import { NextRequest, NextResponse } from "next/server";
 import { createHash } from "crypto";
@@ -14,6 +14,8 @@ export async function POST(req: NextRequest) {
   const credential = form.get("credential");
   const audience = process.env.GOOGLE_CLIENT_ID;
   if (!csrf || csrf !== form.get("g_csrf_token") || typeof credential !== "string" || !audience) return fail();
+  const bucket = process.env.VERCEL === "1" ? req.headers.get("x-real-ip") ?? "unproxied" : "local";
+  if (!await sharedAllowed("google:" + bucket, 20)) return new Response(null,{status:429});
   try {
     const ticket = await google.verifyIdToken({ idToken: credential, audience });
     const profile = ticket.getPayload();
