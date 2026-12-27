@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import io
+import os
+from importlib.util import find_spec
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -18,6 +20,28 @@ def render_dossier(dossier: dict, status: str) -> bytes:
         return _reportlab_fallback(dossier, status)
 
 
+# Fonts that cover the Indian scripts; ReportLab's built-in fonts print them as black boxes.
+INDIC_FONTS = (Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "Nirmala.ttc",
+               Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "Nirmala.ttf")
+
+
+def _use_indic_font(styles) -> str:
+    """Switch every style to an Indic-capable font when one is installed. Returns the table font."""
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    path = next((p for p in INDIC_FONTS if p.exists()), None)
+    if path is None:
+        return "Helvetica"
+    pdfmetrics.registerFont(TTFont("Indic", str(path)))
+    pdfmetrics.registerFontFamily("Indic", normal="Indic", bold="Indic", italic="Indic", boldItalic="Indic")
+    for style in styles.byName.values():
+        style.fontName = "Indic"
+        # Vowel signs and conjuncts only join correctly when HarfBuzz shapes the text.
+        style.shaping = 1 if find_spec("uharfbuzz") else 0
+    return "Indic"
+
+
 def _reportlab_fallback(dossier: dict, status: str) -> bytes:
     from xml.sax.saxutils import escape
 
@@ -29,6 +53,8 @@ def _reportlab_fallback(dossier: dict, status: str) -> bytes:
     output = io.BytesIO()
     doc = SimpleDocTemplate(output, pagesize=A4, leftMargin=42, rightMargin=42)
     styles = getSampleStyleSheet()
+    font = _use_indic_font(styles)
+    cell = styles["Normal"].clone("Cell", fontSize=7, leading=9)
     task = dossier["task"]
     blocks = [Paragraph("KAARYA AI - Expert dossier", styles["Title"]),
               Paragraph(f"{escape(status)} | {escape(dossier['generatedAt'])}", styles["Normal"]), Spacer(1, 12),
@@ -39,12 +65,13 @@ def _reportlab_fallback(dossier: dict, status: str) -> bytes:
     blocks.append(Paragraph("Observations and evidence", styles["Heading2"]))
     rows = [["Field", "Value", "State", "Evidence ID"]]
     for name, field in task["fields"].items():
-        rows.append([name, str(field.get("value") if field.get("value") is not None else "Unresolved"),
+        value = str(field.get("value") if field.get("value") is not None else "Unresolved")
+        rows.append([name, Paragraph(escape(value), cell),
                      field.get("state", ""), field.get("evidenceId") or "Derived / none"])
-    table = Table(rows, repeatRows=1, hAlign="LEFT")
+    table = Table(rows, colWidths=[110, 150, 70, 181], repeatRows=1, hAlign="LEFT")
     table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e9eef6")),
                                ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#cbd5e1")),
-                               ("FONTSIZE", (0, 0), (-1, -1), 7), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+                               ("FONTNAME", (0, 0), (-1, -1), font), ("FONTSIZE", (0, 0), (-1, -1), 7), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
     blocks.append(table)
     blocks.append(Paragraph("Evidence register", styles["Heading2"]))
     for evidence in task["evidence"]:
