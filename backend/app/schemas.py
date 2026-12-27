@@ -58,6 +58,8 @@ class FieldSpec(BaseModel):
     authoritySensitive: bool = False
     help: str | None = None
     aliases: list[str] = Field(default_factory=list)
+    # Format a spoken or typed text value must have, such as a serial number.
+    pattern: str | None = Field(default=None, max_length=200)
     conflictTolerance: float = Field(default=0, ge=0)
 
 
