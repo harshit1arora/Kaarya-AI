@@ -49,6 +49,13 @@ function Section({
   );
 }
 
+function readable(value: unknown, unit = "") {
+  if (value === null || value === undefined || value === "") return "Not recorded";
+  if (String(value) === "true") return "yes";
+  if (String(value) === "false") return "no";
+  return `${value} ${unit}`.trim();
+}
+
 export default function DossierPage() {
   const [saving,setSaving]=useState(false);
   const [submitError,setError]=useState("");
@@ -283,7 +290,7 @@ export default function DossierPage() {
                 <div key={f.fieldId} className="flex items-start justify-between gap-3 text-[11.5px]">
                   <span className="text-muted">{TASK_PACK.fields.find((x) => x.id === f.fieldId)?.label}</span>
                   <span className="text-right text-fg">
-                    {String(f.value) === "true" ? "yes" : String(f.value) === "false" ? "no" : String(f.value)}
+                    {readable(f.value)}
                     {f.transcript ? <span className="block text-[10px] italic text-faint">“{f.transcript}”</span> : null}
                   </span>
                 </div>
@@ -312,7 +319,7 @@ export default function DossierPage() {
                     <tr key={s.id} className="border-b border-line/60">
                       <td className="py-1 text-fg">{s.label}</td>
                       <td className="py-1 font-mono text-fg">
-                        {f.value === null ? "null" : String(f.value)} {s.unit ?? ""}
+                        {readable(f.value, s.unit)}
                       </td>
                       <td className="py-1 text-muted">{f.sourceKind}</td>
                       <td className="py-1 font-mono text-[10.5px] text-primary">{f.evidenceId ?? "—"}</td>
@@ -339,7 +346,7 @@ export default function DossierPage() {
                   <div key={s.id} className="flex items-center justify-between text-[11px]">
                     <span className="text-muted">{s.label}</span>
                     <span className="font-mono text-fg">
-                      {String(f.value)} {s.unit ?? ""} ← {f.evidenceId}
+                      {readable(f.value, s.unit)} ← {f.evidenceId}
                     </span>
                   </div>
                 );
@@ -399,7 +406,7 @@ export default function DossierPage() {
               <div className="flex items-center justify-between text-[11px]">
                 <span className="text-fg">{c.label}</span>
                 <span className="font-mono text-[11px] text-primary">
-                  {String(task.fields[c.id === "calc-remaining" ? "remaining_service_hours" : "temperature_margin"]?.value ?? "null")}
+                  {String(task.fields[c.id === "calc-remaining" ? "remaining_service_hours" : "temperature_margin"]?.value ?? "Not recorded")}
                 </span>
               </div>
               <div className="font-mono text-[10px] text-muted">{c.expression}</div>

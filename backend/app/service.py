@@ -210,5 +210,7 @@ def task_view(db: Session, task: Task, *, urls: bool = True) -> dict:
 
 def dossier_content(db: Session, task: Task) -> dict:
     view = task_view(db, task, urls=False)
+    pack = pack_for(db, task)
     return {"schemaVersion": "1.0", "generatedAt": iso(utcnow()), "task": view,
+            "labels": {"fields": {f.id: f.label for f in pack.fields}, "steps": {s.id: s.title for s in pack.steps}},
             "auditHead": max(task.audit, key=lambda a: a.sequence).hash if task.audit else None}

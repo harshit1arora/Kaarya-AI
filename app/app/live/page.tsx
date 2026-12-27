@@ -558,11 +558,11 @@ export default function LiveWorkspace() {
                     <label className="mt-2 block text-xs">Retake photo<input className="file-input file-input-sm mt-1 w-full" type="file" accept="image/png,image/jpeg,image/webp"
                       onChange={(event) => { const file = event.target.files?.[0]; if (file) void capture(file, "photo", item.id); event.target.value = ""; }} /></label>}
                 </div>)}</div>
-                {!showReport&&<div className="space-y-3">{pack.fields.filter(field=>!editable || showReport || editing===taskKey || needsFix || field.stepId===task.currentStepId || (task.stepStatus[field.stepId]==="completed" && failures.some(r=>r.stepId===field.stepId))).map((field) => {
+                {!showReport&&<div className="space-y-3">{pack.fields.filter(field=>!editable || showReport || editing===taskKey || needsFix || field.stepId===task.currentStepId || task.conflicts.some(c=>!c.resolved && c.fieldId===field.id) || (task.stepStatus[field.stepId]==="completed" && failures.some(r=>r.stepId===field.stepId))).map((field) => {
                   const state = task.fields[field.id];
                   const usable = task.evidence.filter((e) => !e.supersededBy && e.stepId === field.stepId && e.status === "ready" && !["blurred", "dark", "glare", "unreadable"].includes(e.quality));
                   const fieldCandidates = candidates[field.id] || [];
-                  const disputed = task.conflicts.some((c) => c.fieldId === field.id && !c.resolved);
+                  const conflict = task.conflicts.find((c) => c.fieldId === field.id && !c.resolved);
                   return <div key={field.id} className="rounded-lg border p-3">
                     <div className="flex flex-wrap items-center gap-2"><strong>{field.label}</strong><span className="badge badge-outline">{state?.state || "missing"}</span>
                       <span>{typeof state?.value === "boolean" ? (state.value ? "Yes" : "No") : state?.value ?? "—"} {state?.unit}</span></div>
@@ -585,22 +585,19 @@ export default function LiveWorkspace() {
                     </div>}
                     {!showReport && fieldCandidates.map((candidate) => <div key={candidate.id} className="mt-2 flex flex-wrap items-center gap-2 text-sm">
                       <span>{String(candidate.value)} {field.unit} · {candidate.evidenceId.slice(-6)} · {candidate.status}</span>
-                      {editable && !showReport && !disputed && candidate.status === "proposed" &&
+                      {editable && !showReport && !conflict && candidate.status === "proposed" &&
                         <button className="btn btn-xs" disabled={busy} onClick={() => void act(`/fields/${field.id}/confirm`, { candidateId: candidate.id })}>Confirm</button>}
                     </div>)}
-                    {editable && !showReport && disputed && <p className="mt-2 text-sm">These values disagree. Choose one under Conflicting sources.</p>}
+                    {editable && !showReport && conflict && <div role="group" aria-label={"Conflicting values for "+field.label} className="assignment-issue mt-3 space-y-2">
+                      <p className="text-sm">These sources disagree. Choose the correct value.</p>
+                      <div className="flex flex-wrap gap-2">{conflict.values.map((v) =>
+                        <button className="btn btn-sm" key={v.candidateId} disabled={busy}
+                          onClick={() => void act(`/conflicts/${conflict.id}/resolve`, { candidateId: v.candidateId })}>
+                          Accept {String(v.value)} from {v.evidenceId.slice(-6)}</button>)}</div>
+                    </div>}
                   </div>;
                 })}</div>}
               </div></div>
-
-              {editable && task.conflicts.some((c) => !c.resolved) && <div className="card card-border bg-base-100"><div className="card-body">
-                <h2 className="card-title">Conflicting sources</h2>
-                {task.conflicts.filter((c) => !c.resolved).map((conflict) => <div key={conflict.id} className="space-y-2">
-                  <strong>{conflict.fieldId}</strong><div className="flex flex-wrap gap-2">{conflict.values.map((v) =>
-                    <button className="btn btn-sm" key={v.candidateId} disabled={busy}
-                      onClick={() => void act(`/conflicts/${conflict.id}/resolve`, { candidateId: v.candidateId })}>
-                      Accept {String(v.value)} from {v.evidenceId.slice(-6)}</button>)}</div></div>)}
-              </div></div>}
 
               <div className="card card-border bg-base-100"><div className="card-body">
                 <h2 className="card-title">{showReport?"Review and handoff":"Next action"}</h2>
