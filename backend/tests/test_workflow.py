@@ -38,7 +38,7 @@ def client(tmp_path, monkeypatch):
                     Profile(user_id="worker", display_name="Worker", role="worker"),
                     Profile(user_id="reviewer", display_name="Expert", role="reviewer", qualification="Licensed expert"),
                     Profile(user_id="other-reviewer", display_name="Other", role="reviewer", qualification="Licensed expert")])
-        pack = TaskPackSpec.model_validate(json.loads((Path(__file__).parents[1] / "packs/synthetic-meter.json").read_text()))
+        pack = TaskPackSpec.model_validate(json.loads((Path(__file__).parents[1] / "packs/synthetic-meter.json").read_text(encoding="utf-8")))
         db.add(TaskPack(id=pack.id, version=pack.version, spec=pack.model_dump(mode="json")))
         db.commit()
     acting = {"id": "admin"}
@@ -90,7 +90,7 @@ def tone(seconds=1.2):
 
 
 def test_pack_validation_rejects_unknown_formula_name():
-    raw = json.loads((Path(__file__).parents[1] / "packs/synthetic-meter.json").read_text())
+    raw = json.loads((Path(__file__).parents[1] / "packs/synthetic-meter.json").read_text(encoding="utf-8"))
     raw["fields"][1]["sourceKind"] = "calculated"
     raw["fields"][1]["formula"] = {"expression": "__import__('os')", "inputs": []}
     with pytest.raises(ValueError):

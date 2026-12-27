@@ -11,8 +11,8 @@
     {"id": "reading", "order": 2, "title": "Record the reading", "fieldIds": ["meter_reading"], "evidenceRequired": [{"type": "photo", "label": "Display", "min": 1}], "dependsOn": ["identity"], "mandatory": true}
   ],
   "fields": [
-    {"id": "meter_serial", "label": "meter serial", "type": "text", "required": true, "stepId": "identity", "sourceKind": "reported", "aliases": ["serial number"]},
-    {"id": "meter_reading", "label": "meter reading", "type": "number", "unit": "kWh", "required": true, "stepId": "reading", "sourceKind": "measured", "range": {"min": 0, "max": 999999}, "aliases": ["reading"], "conflictTolerance": 0}
+    {"id": "meter_serial", "label": "meter serial", "type": "text", "required": true, "stepId": "identity", "sourceKind": "reported", "aliases": ["serial number", "सीरियल नंबर", "मीटर सीरियल", "சீரியல் எண்"], "pattern": "[A-Za-z]{0,5}[ -]?[0-9]+(?:[A-Za-z0-9/-]*[A-Za-z0-9])?"},
+    {"id": "meter_reading", "label": "meter reading", "type": "number", "unit": "kWh", "required": true, "stepId": "reading", "sourceKind": "measured", "range": {"min": 0, "max": 999999}, "aliases": ["reading", "मीटर रीडिंग", "रीडिंग", "மீட்டர் ரீடிங்"], "conflictTolerance": 0}
   ],
   "authorityBoundaries": ["The worker cannot decide compliance or safety"],
   "escalationTriggers": ["safe to leave", "approved"],
