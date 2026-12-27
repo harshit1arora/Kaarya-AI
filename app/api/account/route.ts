@@ -1,4 +1,4 @@
-import { allowed, tooLarge } from "@/lib/limits";
+import { sharedAllowed, tooLarge } from "@/lib/limits";
 
 import { get, put } from "../../../lib/storage";
 import { createHash, randomBytes, scrypt, timingSafeEqual } from "crypto";
@@ -19,12 +19,14 @@ export async function POST(req: Request) {
   const redirect = (path: string) =>
     NextResponse.redirect(new URL(path, req.url), 303);
   if (data.get("mode") === "guest") {
+    if (process.env.NODE_ENV === "production" && process.env.KARYA_DEMO_MODE !== "true")
+      return new Response(null, { status: 403 });
     // Only trust platform-supplied network identity on Vercel. For direct
     // development requests use a browser bucket and cap aggregate creation.
     const ip=process.env.VERCEL==="1" ? req.headers.get("x-real-ip") : null;
     const token=req.headers.get("cookie")?.match(/(?:^|;\s*)guest_limit=([a-f0-9]{32})(?:;|$)/)?.[1] ?? randomBytes(16).toString("hex");
     const bucket=createHash("sha256").update(ip || token).digest("hex");
-    if (!allowed("guest:"+bucket,30) || (!ip && !allowed("guest:unproxied",300)))
+    if (!await sharedAllowed("guest:"+bucket,30) || (!ip && !await sharedAllowed("guest:unproxied",300)))
       return new Response(null,{status:429});
     function guestRedirect(path:string) {
       const response=redirect(path);
@@ -55,6 +57,8 @@ export async function POST(req: Request) {
       return redirect("/login?error=service");
     }
   }
+  if (process.env.NODE_ENV === "production" && process.env.KARYA_AUTH_MODE !== "legacy")
+    return new Response(null, { status: 403 });
   const signup = data.get("mode") === "signup";
   const email = String(data.get("email") || "")
     .trim()
@@ -71,7 +75,7 @@ export async function POST(req: Request) {
   )
     return redirect(prefix + "fields");
   const id = createHash("sha256").update(email).digest("hex");
-  if (!allowed("account:" + id, 10)) return new Response(null, { status: 429 });
+  if (!await sharedAllowed("account:" + id, 10)) return new Response(null, { status: 429 });
   const path = "accounts/" + id + ".json";
   let error = "";
   try {

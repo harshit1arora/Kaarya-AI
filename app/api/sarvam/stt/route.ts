@@ -1,5 +1,6 @@
-import { allowed, tooLarge } from "@/lib/limits";
+import { sharedAllowed, tooLarge } from "@/lib/limits";
 import { currentWorker } from "@/lib/account";
+import { sameOriginMutation } from "@/lib/security";
 import { NextResponse } from "next/server";
 import {
   EXT, MODELS,
@@ -22,7 +23,8 @@ export async function POST(req: Request) {
   const user = await currentWorker();
   if (!user)
     return NextResponse.json({ error: "Login required" }, { status: 401 });
-  if (!allowed("sarvam/stt:" + user.id, 60))
+  if (!sameOriginMutation(req)) return new Response(null,{status:403});
+  if (!await sharedAllowed("sarvam/stt:" + user.id, 60))
     return new Response(null, { status: 429 });
   if (tooLarge(req, 3100000)) return oversized();
   const t0 = Date.now();

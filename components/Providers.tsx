@@ -10,6 +10,8 @@ import { cn } from "@/lib/utils";
 function applyTheme(theme: "light" | "dark") {
   const el = document.documentElement;
   el.classList.toggle("dark", theme === "dark");
+  // DaisyUI (used by the live workspace) reads data-theme, not the .dark class.
+  el.dataset.theme = theme;
   el.style.colorScheme = theme;
 }
 

@@ -1,6 +1,7 @@
 import { createHmac } from "crypto";
 import { NextResponse } from "next/server";
 import { currentWorker } from "@/lib/account";
+import { sharedAllowed } from "@/lib/limits";
 
 export const dynamic = "force-dynamic";
 
@@ -9,6 +10,8 @@ export async function GET(req: Request) {
   if (!worker) return NextResponse.json({ error: "Sign in required" }, { status: 401 });
   if (req.headers.get("x-workspace") !== worker.id)
     return NextResponse.json({ error: "Account changed. Reload this page." }, { status: 403 });
+  if (!await sharedAllowed("backend-token:" + worker.id, 120))
+    return NextResponse.json({ error: "Too many requests" }, { status: 429 });
   const secret = process.env.KAARYA_BRIDGE_SECRET || "";
   if (secret.length < 32) {
     return NextResponse.json({ error: "Backend authentication is not configured" }, { status: 503 });

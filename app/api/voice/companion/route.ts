@@ -1,6 +1,7 @@
 import { currentWorker } from "@/lib/account";
-import { allowed, tooLarge } from "@/lib/limits";
+import { sharedAllowed, tooLarge } from "@/lib/limits";
 import { sarvamKey, chatJson } from "@/lib/server/sarvam";
+import { sameOriginMutation } from "@/lib/security";
 import {
   requestSchema,
   contextFor,
@@ -13,9 +14,8 @@ export const runtime = "nodejs";
 export async function POST(req: Request) {
   const worker = await currentWorker();
   if (!worker) return new Response(null, { status: 401 });
-  if (req.headers.get("sec-fetch-site") === "cross-site")
-    return new Response(null, { status: 403 });
-  if (!allowed("companion:" + worker.id, 40))
+  if (!sameOriginMutation(req)) return new Response(null,{status:403});
+  if (!await sharedAllowed("companion:" + worker.id, 40))
     return new Response(null, { status: 429 });
   if (tooLarge(req, 12000)) return new Response(null, { status: 413 });
   if (!req.headers.get("content-type")?.startsWith("application/json"))

@@ -8,7 +8,7 @@ function directory() {
   return process.env.NODE_ENV === "development" ? process.env.KAARYA_LOCAL_DATA : undefined;
 }
 function filename(root: string, key: string) {
-  if (!/^(?:profiles|accounts|reports\/[a-f0-9]{64})\/[a-zA-Z0-9_-]{1,100}\.json$/.test(key))
+  if (!/^(?:profiles|accounts|sessions|reports\/[a-f0-9]{64})\/[a-zA-Z0-9_-]{1,100}\.json$/.test(key))
     throw new Error("Invalid local record");
   return join(root,key.replaceAll("/","."));
 }

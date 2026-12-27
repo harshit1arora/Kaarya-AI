@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import processing, storage, voice
+from . import media, processing, storage, voice
 from .auth import current_user, require_role
 from .db import get_db, utcnow
 from .models import Candidate, Conflict, Dossier, Escalation, Evidence, Message, Profile, Review, Task, TaskPack
@@ -24,6 +24,18 @@ from .service import add_candidate, audit, dossier_content, finish, get_task, is
 app = FastAPI(title="KAARYA AI backend", version="1.0.0")
 app.add_middleware(CORSMiddleware, allow_origins=[x.strip() for x in os.getenv("FRONTEND_ORIGIN", "http://localhost:3000").split(",")],
                    allow_credentials=False, allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "If-Match"])
+
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "private, no-store"
+    if os.getenv("KAARYA_ENV") == "production":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    return response
 
 
 @app.get("/health")
@@ -169,6 +181,8 @@ async def upload_evidence(task_id: str, step_id: str = Form(...), type: str = Fo
                "form": ("application/pdf", "image/jpeg", "image/png")}
     if mime not in allowed[type]:
         raise HTTPException(415, "Unsupported media type")
+    if not media.valid_upload(content, mime):
+        raise HTTPException(415, "Recording or document content does not match its format")
     key, version = _headers(idempotency_key, if_match)
     digest = hashlib.sha256(content).hexdigest()
     payload = {"step": step_id, "type": type, "label": label, "sha256": digest, "supersedes": supersedes}
@@ -294,7 +308,9 @@ def evidence_file(task_id: str, evidence_id: str, db: Session = Depends(get_db),
     evidence = next((e for e in task.evidence if e.id == evidence_id), None)
     if not evidence or not evidence.object_key:
         raise HTTPException(404, "Evidence not found")
-    return Response(storage.get(evidence.object_key), media_type=evidence.mime)
+    return Response(storage.get(evidence.object_key), media_type=evidence.mime,
+                    headers={"Content-Disposition": "attachment", "X-Content-Type-Options": "nosniff",
+                             "Cache-Control": "private, no-store"})
 
 
 @app.post("/api/v1/tasks/{task_id}/turns")

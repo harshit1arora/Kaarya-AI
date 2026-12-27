@@ -57,6 +57,13 @@ export function wordsToNumbers(input: string): string {
   // "2 100" -> 200
   t = t.replace(/\b([1-9])\s(100)\b/g, (_m, a: string) => String(Number(a) * 100));
   t = t.replace(/\b([1-9]00)\s(1[0-9]|[1-9]0|[1-9])\b/g, (_m, a: string, b: string) => String(Number(a) + Number(b)));
+  // "900 and 80" -> 980, then "4 thousand 500" -> 4500
+  t = t.replace(/(\d),(?=\d{2,3}\b)/g, "$1");
+  t = t.replace(/\b([1-9]00)\s+and\s+([1-9]\d?)\b/g, (_m, a: string, b: string) => String(Number(a) + Number(b)));
+  t = t.replace(
+    /\b(\d{1,3})\s+thousand\b(?:\s+(?:and\s+)?(\d{1,3})\b)?/g,
+    (_m, a: string, b?: string) => String(Number(a) * 1000 + Number(b ?? 0)),
+  );
   // spoken decimals: "13 point 4", "13 पॉइंट 4", "13 दशमलव 4" -> 13.4
   t = t.replace(/\b(\d+)\s*(?:point|pt|पॉइंट|पॉइन्ट|प्वाइंट|दशमलव|dashamlav)\s*(\d+)\b/giu, (_m, a: string, b: string) => `${a}.${b}`);
 

@@ -4,7 +4,7 @@ import {
   parseReport,
   submission,
 } from "@/lib/report-policy";
-import { allowed, tooLarge } from "@/lib/limits";
+import { sharedAllowed, tooLarge } from "@/lib/limits";
 import { get, list, put } from "../../../lib/storage";
 import { randomUUID } from "crypto";
 import { NextResponse } from "next/server";
@@ -74,7 +74,7 @@ export async function POST(req: Request) {
   if (req.headers.get("origin") !== new URL(req.url).origin)
     return json({}, 403);
   if (tooLarge(req, 3900000)) return json({}, 413);
-  if (!allowed("report:" + user.id, 30)) return json({}, 429);
+  if (!await sharedAllowed("report:" + user.id, 30)) return json({}, 429);
   const body = await req.json().catch(() => null);
   if (!body || typeof body !== "object") return json({}, 400);
   const submit = body.action === "submit";

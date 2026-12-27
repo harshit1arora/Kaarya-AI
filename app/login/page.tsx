@@ -22,6 +22,8 @@ export default async function Login(props: {
   const signup = searchParams.mode === "signup";
   const mode = signup ? "signup" : "login";
   const google = process.env.GOOGLE_CLIENT_ID?.trim();
+  const localAuth = process.env.NODE_ENV !== "production" || process.env.KARYA_AUTH_MODE === "legacy";
+  const guest = process.env.NODE_ENV !== "production" || process.env.KARYA_DEMO_MODE === "true";
   return (
     <main className="space-shell ka-access">
       <header className="space-header">
@@ -39,7 +41,7 @@ export default async function Login(props: {
       <div className="ka-gate">
         <AccessPortrait />
         <section className="ka-login">
-          <nav aria-label="Account access">
+          {localAuth && <nav aria-label="Account access">
             {[
               ["login", "Log in"],
               ["signup", "Sign up"],
@@ -52,7 +54,7 @@ export default async function Login(props: {
                 {label}
               </Link>
             ))}
-          </nav>
+          </nav>}
           <h1>{signup ? "Create your account" : "Welcome back"}</h1>
           <p>
             {signup
@@ -71,10 +73,10 @@ export default async function Login(props: {
               <div className="ka-google">
                 <GoogleSignIn id={google} />
               </div>
-              <div className="ka-divider">or use email</div>
+              {localAuth && <div className="ka-divider">or use email</div>}
             </>
           )}
-          <form action="/api/account" method="post" key={mode}>
+          {localAuth && <form action="/api/account" method="post" key={mode}>
             <input type="hidden" name="mode" value={mode} />
             {signup && (
               <label>
@@ -102,13 +104,13 @@ export default async function Login(props: {
               {signup ? "Create account" : "Log in"}
               <ArrowRight size={18} />
             </button>
-          </form>
-          <form action="/api/account" method="post" className="ka-guest">
+          </form>}
+          {guest && <form action="/api/account" method="post" className="ka-guest">
             <input type="hidden" name="mode" value="guest" />
             <button>
               Try it now as a guest <ArrowRight size={16} />
             </button>
-          </form>
+          </form>}
         </section>
       </div>
     </main>
