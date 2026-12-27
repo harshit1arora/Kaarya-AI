@@ -165,6 +165,10 @@ body .rb-chip:hover {
   min-height: 120px;
   resize: vertical;
 }
+/* DaisyUI fixes the height, which cuts off text at this size and padding. */
+.rb-live :is(select, input:not([type="file"])) {
+  height: auto;
+}
 .rb-decision button,
 body .rb-chip,
 .rb-viewer header button,

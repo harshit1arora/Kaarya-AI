@@ -562,6 +562,7 @@ export default function LiveWorkspace() {
                   const state = task.fields[field.id];
                   const usable = task.evidence.filter((e) => !e.supersededBy && e.stepId === field.stepId && e.status === "ready" && !["blurred", "dark", "glare", "unreadable"].includes(e.quality));
                   const fieldCandidates = candidates[field.id] || [];
+                  const disputed = task.conflicts.some((c) => c.fieldId === field.id && !c.resolved);
                   return <div key={field.id} className="rounded-lg border p-3">
                     <div className="flex flex-wrap items-center gap-2"><strong>{field.label}</strong><span className="badge badge-outline">{state?.state || "missing"}</span>
                       <span>{typeof state?.value === "boolean" ? (state.value ? "Yes" : "No") : state?.value ?? "—"} {state?.unit}</span></div>
@@ -584,9 +585,10 @@ export default function LiveWorkspace() {
                     </div>}
                     {!showReport && fieldCandidates.map((candidate) => <div key={candidate.id} className="mt-2 flex flex-wrap items-center gap-2 text-sm">
                       <span>{String(candidate.value)} {field.unit} · {candidate.evidenceId.slice(-6)} · {candidate.status}</span>
-                      {editable && !showReport && candidate.status === "proposed" &&
+                      {editable && !showReport && !disputed && candidate.status === "proposed" &&
                         <button className="btn btn-xs" disabled={busy} onClick={() => void act(`/fields/${field.id}/confirm`, { candidateId: candidate.id })}>Confirm</button>}
                     </div>)}
+                    {editable && !showReport && disputed && <p className="mt-2 text-sm">These values disagree. Choose one under Conflicting sources.</p>}
                   </div>;
                 })}</div>}
               </div></div>
