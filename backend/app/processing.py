@@ -134,10 +134,13 @@ _HINDI_TOKENS.update({_nfc(k): v for k, v in {
     "पांच": "five", "छः": "six", "पन्द्रह": "fifteen", "सौ": "hundred", "हज़ार": "thousand",
     "हजार": "thousand", "लाख": "lakh", "करोड़": "crore"}.items()})
 # \b does not work after Devanagari vowel signs, so word ends are spelled out.
-_END = r"(?![\w\u0900-\u097F])"
+# The danda (U+0964, U+0965) is punctuation inside the Devanagari block, so it is left out.
+_END = r"(?![\w\u0900-\u0963\u0966-\u097F])"
 _NUMBER_WORD = "|".join(sorted([*_UNITS, *_TEENS, *_TENS, *_SCALES, *_HINDI_TOKENS,
                                "hundred", "point", "and", "oh", "double", "triple"], key=len, reverse=True))
-_NUMBER_TOKEN = re.compile(rf"(?:[ \t]+|(?<=[a-z])-)?({_DIGITS}|(?:{_NUMBER_WORD}){_END})", re.IGNORECASE)
+# Speech-to-text writes some compounds as one word ("twentyone"), so a tens word may run into its unit.
+_JOINED = rf"(?:{'|'.join(_TENS)})(?=(?:{'|'.join(list(_UNITS)[1:])}){_END})"
+_NUMBER_TOKEN = re.compile(rf"(?:[ \t]+|(?<=[a-z])-)?({_DIGITS}|{_JOINED}|(?:{_NUMBER_WORD}){_END})", re.IGNORECASE)
 
 
 def _number_phrase(text: str) -> tuple[list[str], int]:
@@ -150,6 +153,9 @@ def _number_phrase(text: str) -> tuple[list[str], int]:
         position = match.end()
     while tokens and tokens[-1] in ("and", "point"):
         tokens.pop()
+    # A number word with something glued on is still part of the number; dropping it would change the value.
+    if tokens and re.match(rf"\s*(?:and\s+)?(?:{'|'.join(_TENS)}|hundred|thousand)\w+", text[position:], re.IGNORECASE):
+        return [], position
     # An unrecognised Hindi word after a Hindi number may be more of it ("चार हज़ार ढाई सौ").
     if hindi and not re.match(rf"\s*(?:$|[.,;!?।]|(?:है|हैं|था|थी|और|लेकिन|यूनिट|kwh|units?){_END})",
                               text[position:], re.IGNORECASE):

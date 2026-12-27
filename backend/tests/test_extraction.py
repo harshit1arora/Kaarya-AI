@@ -96,3 +96,24 @@ def test_bare_correction_or_old_day_asks_again(text):
 def test_serial_no_is_the_same_as_serial_number():
     assert values("serial no. is AB-1234-C", "identity") == ["AB-1234-C"]
     assert values("serial number M42, no leaks", "identity") == ["M42"]
+
+
+# Transcripts Sarvam actually returned: Hindi ends with a danda, and "twentyone" comes out as one word.
+@pytest.mark.parametrize("text,step,expected", [
+    ("Meter serial number M42 है।", "identity", ["M42"]),
+    ("रीडिंग चार हज़ार पाँच सौ है।", "reading", [4500]),
+    ("रीडिंग चार हज़ार।", "reading", [4000]),
+    ("Old reading was three thousand. The reading is four thousand five hundred and twentyone.", "reading", [4521]),
+    ("Old reading was three thousand, the reading is four thousand five hundred and twentyone.", "reading", [4521]),
+])
+def test_real_transcripts(text, step, expected):
+    assert values(text, step) == expected
+
+
+def test_unrecognised_tail_of_a_number_is_not_dropped():
+    assert values("The reading is four thousand five hundred and twentyish", "reading") == []
+
+
+def test_joined_compound_later_in_the_sentence():
+    assert values("reading is 500 and twentyone meters were checked", "reading") != [521]
+    assert values("reading is twentyone, checked at bay thirtytwo", "reading") == [21]
