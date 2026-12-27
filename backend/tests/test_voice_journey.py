@@ -188,6 +188,39 @@ def test_authority_question_never_reaches_the_model(client, monkeypatch):
     assert seen == []
 
 
+def test_mixed_authority_turn_retains_unconfirmed_reading(client, monkeypatch):
+    api, acting = client
+    seen = sarvam(monkeypatch, "Approved.", [])
+    task = api.post("/api/v1/tasks", json={"code": "MIXED", "title": "Mixed voice turn",
+        "packId": "synthetic-meter-check", "packVersion": "1.0.0-synthetic",
+        "assigneeId": "worker", "reviewerId": "reviewer"}).json()
+    acting["id"] = "worker"
+    path = f"/api/v1/tasks/{task['id']}"
+    task = command(api, path + "/turns", task["version"],
+                   json_body={"text": "meter serial M-42. Is this meter safe to leave?",
+                              "lang": "en-IN", "character": "Mira"}).json()
+    candidates = api.get(path + "/fields/meter_serial/candidates").json()
+    assert latest_reply(task)["kind"] == "escalation"
+    assert task["escalations"][0]["status"] == "open"
+    assert task["evidence"][-1]["extracted"][0]["fieldId"] == "meter_serial"
+    assert candidates[-1]["value"] == "M-42"
+    assert candidates[-1]["status"] != "confirmed"
+    assert seen == []
+
+
+def test_uncertain_turn_does_not_create_candidate(client):
+    api, acting = client
+    task = api.post("/api/v1/tasks", json={"code": "UNCERTAIN", "title": "Uncertain reading",
+        "packId": "synthetic-meter-check", "packVersion": "1.0.0-synthetic",
+        "assigneeId": "worker", "reviewerId": "reviewer"}).json()
+    acting["id"] = "worker"
+    path = f"/api/v1/tasks/{task['id']}"
+    response = command(api, path + "/turns", task["version"],
+                       json_body={"text": "meter serial M-42 maybe", "lang": "en-IN"})
+    assert response.status_code == 200
+    assert api.get(path + "/fields/meter_serial/candidates").json() == []
+
+
 def test_model_outage_keeps_the_turn_working(client, monkeypatch):
     api, acting = client
     monkeypatch.setenv("SARVAM_API_KEY", "test-key")

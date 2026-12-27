@@ -9,6 +9,7 @@ import {
 import type { Task } from "./types";
 import { command } from "./liveVoice";
 import { questionOrNegatedControl } from "./voice/phrases";
+import { detectEscalation } from "./nlu";
 export type Cursor = { index: number; pending?: boolean };
 export function stage(p: Pack, t: Task, c: Cursor) {
   const step = p.config.steps.find((s) => s.id === t.currentStepId)!;
@@ -79,6 +80,8 @@ export function turn(
     message,
   });
   if (closed || !value) return stay();
+  if (detectEscalation(raw).isEscalation)
+    return stay("I can document observations. A qualified reviewer must make that decision.");
   if (questionOrNegatedControl(raw) && (done || !field || field.type !== "text")) return stay("Please state the answer or command directly.");
   const edit = a.match(/^(?:change|edit|correct) (.+)$/);
   if (edit) {

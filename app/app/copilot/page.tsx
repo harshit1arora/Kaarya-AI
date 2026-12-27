@@ -68,7 +68,7 @@ export default function CopilotPage() {
   advanceRef.current = () => {
     const t = useAppStore.getState().tasks.find((x) => x.id === task?.id);
     const st = TASK_PACK.steps.find((s) => s.id === t?.currentStepId);
-    if (!t || !st) return false;
+    if (!t || !st || t.stepStatus[st.id] === "escalated") return false;
     if (requirements(t, st).some((c) => !c.done)) return false;
     completeStep(t.id, st.id);
     setText("");

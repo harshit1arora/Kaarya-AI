@@ -334,21 +334,20 @@ def turn(task_id: str, body: TurnIn, idempotency_key: str | None = Header(defaul
     worker_message = Message(id=uid("M"), task_id=task.id, role="worker", text=text, lang=body.lang,
                              step_id=task.current_step_id, evidence_id=evidence.id, kind="transcript")
     db.add(worker_message)
+    extracted = processing.extract_fields(text, pack, task.current_step_id)
+    evidence.extracted = extracted
+    for value in extracted:
+        spec = field_by_id(pack, value["fieldId"])
+        add_candidate(db, task, spec.id, evidence, value["value"], value.get("unit"),
+                      value.get("confidence"), spec.sourceKind, value.get("matchedText"), "label-extractor",
+                      tolerance=spec.conflictTolerance)
     if authority_request(text, pack):
         db.add(Escalation(id=uid("ESC"), task_id=task.id, reason="Out-of-authority request",
                           worker_request=text, related_evidence_ids=[evidence.id]))
         task.step_status = {**task.step_status, task.current_step_id: "escalated"}
         audit(db, task, user, "Authority boundary hit", {"evidenceId": evidence.id})
         kind = "escalation"
-        extracted = []
     else:
-        extracted = processing.extract_fields(text, pack, task.current_step_id)
-        evidence.extracted = extracted
-        for value in extracted:
-            spec = field_by_id(pack, value["fieldId"])
-            add_candidate(db, task, spec.id, evidence, value["value"], value.get("unit"),
-                          value.get("confidence"), spec.sourceKind, value.get("matchedText"), "label-extractor",
-                          tolerance=spec.conflictTolerance)
         task.step_status = {**task.step_status, task.current_step_id: "needs-confirmation" if extracted else "evidence-required"}
         audit(db, task, user, "Worker turn", {"evidenceId": evidence.id, "extractedFields": [x["fieldId"] for x in extracted]})
         kind = "confirmation" if extracted else "prompt"
