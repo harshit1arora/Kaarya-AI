@@ -18,11 +18,14 @@ export function FloatingNav({ worker }: { worker?: string }) {
   const pathname = usePathname();
   const [active, setActive] = useState("");
   const [raised, setRaised] = useState(false);
+  const [hidden, setHidden] = useState(false);
   const header = useRef<HTMLElement>(null);
   useEffect(() => {
     if (worker) return;
     const targets = sections.map(([href]) => document.querySelector(href));
     let frame = 0;
+    let anchor = Math.max(0, window.scrollY);
+    let tucked = false;
     function sync() {
       frame = 0;
       const edge = (header.current?.offsetHeight ?? 72) + 60;
@@ -32,7 +35,18 @@ export function FloatingNav({ worker }: { worker?: string }) {
           current = sections[i][0];
       });
       setActive(current);
-      setRaised(window.scrollY > 32);
+      // Clamp elastic overscroll. Ignore tiny reversals from touch and trackpads.
+      const maxY = Math.max(0, document.documentElement.scrollHeight - innerHeight);
+      const y = Math.min(maxY, Math.max(0, window.scrollY));
+      const next = y <= 32 ? false : tucked ? y > anchor - 6 : y >= anchor + 12;
+      if (next !== tucked) {
+        tucked = next;
+        setHidden(next);
+        anchor = y;
+      } else {
+        anchor = tucked ? Math.max(anchor, y) : Math.min(anchor, y);
+      }
+      setRaised(y > 32);
     }
     function queue() {
       if (!frame) frame = requestAnimationFrame(sync);
@@ -73,6 +87,7 @@ export function FloatingNav({ worker }: { worker?: string }) {
     <header
       ref={header}
       data-raised={raised}
+      data-tucked={hidden}
       className={
         worker ? "float-wrap no-print" : "float-wrap landing-float no-print"
       }

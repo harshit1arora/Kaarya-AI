@@ -15,7 +15,7 @@ import {
 } from "@/lib/organizer";
 import { loadDraft, saveDraft } from "@/lib/idb";
 import { correctionIssue } from "@/lib/report-policy";
-import { loadReports } from "@/lib/load-reports";
+import { loadReport } from "@/lib/load-reports";
 import { workspaceId } from "@/lib/workspace-key";
 import { analyzeFile } from "@/lib/image-quality";
 import { openVoice } from "@/lib/liveVoice";
@@ -74,9 +74,7 @@ export function Assignment({ pack: p, back,bot,studio }: { bot:string;pack: Pack
         if (stopped) return;
         if (draft?.packVersion === p.version) set(draft);
         try {
-          const remote = (await bounded(loadReports(false))).find(
-            (r) => r.task.id === p.id,
-          )?.task;
+          const remote = await bounded(loadReport(p.id));
           if (stopped) return;
           setReturned(remote?.changeRequest ? remote : undefined);
           if (remote && remote.sharedVersion !== draft?.sharedVersion) {

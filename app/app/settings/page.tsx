@@ -1,5 +1,5 @@
 "use client";
-import { WorkProfile } from "@/components/WorkerGuide";
+import { WorkProfile } from "@/components/WorkProfile";
 import { AccountFrame } from "@/components/Account";
 import { useContext, useState, useEffect } from "react";
 import {

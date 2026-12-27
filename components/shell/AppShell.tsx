@@ -4,7 +4,7 @@ import { loadReports } from "@/lib/load-reports";
 import { acceptRemote } from "@/lib/report-policy";
 import { putBlob } from "@/lib/idb";
 import type { Task } from "@/lib/types";
-import {Assignment} from "../Assignment";
+import dynamic from "next/dynamic";
 import {organizerPacks} from "@/lib/organizer";
 import { useEffect, useState } from "react";
 import Link from "next/link";
@@ -21,12 +21,14 @@ import {
 } from "lucide-react";
 import { RoleHome } from "../RoleHome";
 import { practiceFor } from "@/lib/organizer";
-import { RoleArea } from "../RoleArea";
+const loading = () => <p role="status" className="p-6">Opening your workspace…</p>;
+const RoleArea = dynamic(() => import("../RoleArea").then(m => m.RoleArea), { loading });
+const Assignment = dynamic(() => import("../Assignment").then(m => m.Assignment), { loading });
 import { TASK_PACK } from "@/lib/taskpack";
 import { Brand } from "@/components/Brand";
 import { useAppStore } from "@/store/useAppStore";
 import type { Profile } from "@/lib/worker-profile";
-import { WorkProfile } from "../WorkerGuide";
+import { WorkProfile } from "../WorkProfile";
 export {WorkProfile};
 const languages = {
   English: "en-IN",
@@ -80,7 +82,11 @@ export function AppShell({
   }, [id, profile]);
   const booted = useAppStore((s) => s.booted && s.hydratedImages);
   useEffect(() => {
-    if (!booted || connected || path==="/app/live" || profile.profession !== "Maintenance technician") return;
+    // The organizer dashboard and Copilot fetch only their current assignment.
+    // Reserve the full equipment-history sync for screens that actually use it.
+    if (!booted || connected || home || profile.profession !== "Maintenance technician" ||
+        ["/app/live", "/app/profile", "/app/review", "/app/organizer"].includes(path) ||
+        (path === "/app/copilot" && pack && !legacy)) return;
     let stopped = false,
       loading = false;
     const tags = new Map<string, string>();
@@ -134,7 +140,7 @@ export function AppShell({
       clearInterval(timer);
       window.removeEventListener("focus", sync);
     };
-  }, [booted, connected, id, path, profile.profession]);
+  }, [booted, connected, home, id, legacy, pack, path, profile.profession]);
   if(path==="/app/copilot"&&pack&&!legacy){
     return <WorkProfile.Provider value={profile}><main>
       <Assignment key={pack.id} pack={pack} bot={companion==="Arin"?"Arin":"Mira"}

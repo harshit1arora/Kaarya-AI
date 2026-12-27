@@ -4,14 +4,22 @@ body .landing-float {
   width: min(1160px, calc(100% - 64px));
   margin: 0 auto;
   z-index: 60;
-  transition: top 0.22s ease;
+  transition: transform 0.22s ease;
+  --nav-lift: -10px;
 }
 body .landing-float[data-raised="true"] {
-  top: calc(env(safe-area-inset-top, 0px) + 10px);
+  transform: translateY(var(--nav-lift));
+}
+body .landing-float[data-tucked="true"]:not(:has(:focus-visible)) {
+  transform: translateY(calc(-100% - 64px - env(safe-area-inset-top, 0px)));
+  pointer-events: none;
+}
+body .landing-float:has(:focus-visible) {
+  transition: none;
 }
 body .landing-float .landing-nav {
-  background: color-mix(in srgb, var(--surface) 93%, transparent);
-  backdrop-filter: blur(22px) saturate(140%);
+  background: var(--surface);
+  backdrop-filter: none;
   border: 1px solid color-mix(in srgb, var(--fg) 14%, transparent);
   box-shadow:
     0 12px 36px #09091326,
@@ -102,6 +110,7 @@ body .public-home section[id] {
 @media (max-width: 920px) {
   body .landing-float {
     width: calc(100% - 24px);
+    --nav-lift: -2px;
     top: calc(12px + env(safe-area-inset-top, 0px));
   }
   body .landing-float .landing-nav {

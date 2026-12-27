@@ -1,7 +1,8 @@
 "use client";
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useContext } from "react";
-import { WorkProfile } from "./WorkerGuide";
+import { WorkProfile } from "./WorkProfile";
 import { stage, turn, type Cursor } from "@/lib/task-talk";
 import {ReportBook} from "./ReportBook";
 import {VoiceRoom,RoomInput} from "./VoiceRoom";
@@ -407,7 +408,7 @@ export function TaskTalk({
         )}
 
       {studio&&<button disabled={busy||working} onClick={back}>{studio.alternate}</button>}
-      <a href="/app/profile">Profile and preferences</a>
+      <Link prefetch={false} href="/app/profile">Profile and preferences</Link>
     </>}
     caption={issue||reply.text||prompt}
     notice={<div className="room-notices">{notice&&notice!==reply.text&&<p>{notice}</p>}{!online&&!busy&&!closed&&!notice&&<p>Draft only. Refresh to reconnect before submitting.</p>}{error&&!(muted&&error.startsWith("Audio unavailable"))&&<p role="status">{error}</p>}</div>}
@@ -429,7 +430,7 @@ export function TaskTalk({
       {closed&&panel==="report"&&<div className="rb-receipt" role="status">
         <strong>{t.state==="Reviewed"?"Report approved":"Report submitted"}</strong>
         <p>{t.state==="Reviewed"?[t.reviewer.name,t.reviewer.remarks].filter(Boolean).join(" · "):"Your reviewer can now see the report and evidence. Check your dashboard for feedback."}</p>
-        <a href="/app">Back to dashboard →</a>
+        <Link prefetch={false} href="/app">Back to dashboard →</Link>
       </div>}
       {panel==="report"&&<>
             {check.calculations.map(x=><article key={x.id}>{x.label} · {x.value??"Pending"} {x.unit}</article>)}
