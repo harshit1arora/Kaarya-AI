@@ -18,41 +18,49 @@ export function WorkflowGallery(){
    const path = element.querySelector("path");
    const reduce = matchMedia("(prefers-reduced-motion: reduce)");
    let frame = 0;
+   // Measure both sections before changing styles. Only write a changed animation phase.
+   let lastStack = -1, lastBoard = -1;
+   const arrivals = new WeakMap<Element, number>();
    function update() {
      frame = 0;
      if (!element || !path) return;
+     const rect = element.getBoundingClientRect();
      const stack = evidence.current;
      if (stack) {
        const bounds = stack.getBoundingClientRect();
        const travel = bounds.height + innerHeight * .18;
        const progress = reduce.matches ? 1 : Math.min(1, Math.max(0, (innerHeight * .92 - bounds.top) / travel));
-       Array.from(stack.children).forEach((card, index) => {
+       if (progress !== lastStack) Array.from(stack.children).forEach((card, index) => {
          const phase = Math.min(1, Math.max(0, progress * 3 - index));
+         if (arrivals.get(card) === phase) return;
+         arrivals.set(card, phase);
          (card as HTMLElement).style.setProperty("--arrival", String(phase));
        });
+       lastStack = progress;
      }
-     const rect = element.getBoundingClientRect();
      const progress = reduce.matches ? 1 : Math.max(0, Math.min(1,
        (innerHeight * .9 - rect.top) / (rect.height + innerHeight * .24)));
+     if (progress === lastBoard) return;
+     lastBoard = progress;
      const phase = progress * (cards.length - .45);
      cards.forEach((card, index) => {
-       const reveal = Math.max(0, Math.min(1, (phase - index) / .55));
+       const reveal = progress === 1 ? 1 : Math.max(0, Math.min(1, (phase - index) / .55));
+       if (arrivals.get(card) === reveal) return;
+       arrivals.set(card, reveal);
        card.style.opacity = String(reveal);
-       card.style.transform = 'translateY(' + (1-reveal)*42 + 'px)';
+       card.style.transform = reveal === 1 ? 'none' : 'translateY(' + (1-reveal)*42 + 'px)';
      });
-     if (phase >= cards.length - .451) {
-       cards.forEach(card => {card.style.opacity="1";card.style.transform="none";});
-     }
      path.style.strokeDashoffset = String(1 - Math.min(1, phase / (cards.length-1)));
    }
    function schedule(){ if (!frame) frame=requestAnimationFrame(update); }
    function layout(){
      if (!element || !path) return;
      const svg=path.ownerSVGElement!;
-     svg.setAttribute("viewBox", "0 0 "+element.clientWidth+" "+element.clientHeight);
+     const viewBox = "0 0 "+element.clientWidth+" "+element.clientHeight;
      const points=cards.map(card=>[card.offsetLeft+card.offsetWidth/2,card.offsetTop+card.querySelector(".mini-sheet")!.clientHeight/2]);
+     svg.setAttribute("viewBox", viewBox);
      path.setAttribute("d",points.map(([x,y],i)=>(i?"L":"M")+x+" "+y).join(" "));
-     update();
+     schedule();
    }
    const observer=new ResizeObserver(layout);
    observer.observe(element);

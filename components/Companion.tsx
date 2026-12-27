@@ -32,14 +32,39 @@ export function Companion({
     const c = canvas.current!,
       ctx = c.getContext("2d");
     if (!ctx) return;
-    const draw = portrait(ctx, c.width, role);
+    // Keep at most one frame in flight. Drop stale poses instead of lagging behind speech.
+    let worker: Worker | undefined;
+    let pending = false;
+    let visible = true;
+    let scrollingUntil = 0;
+    let local: ReturnType<typeof portrait> | undefined;
+    function fallback() {
+      worker?.terminate();
+      worker = undefined;
+      pending = false;
+      last = -100;
+    }
+    function draw(...frame: Parameters<ReturnType<typeof portrait>>) {
+      if (worker) {
+        try {
+          worker.postMessage({ role, size: c.width, frame });
+          pending = true;
+          return;
+        } catch { fallback(); }
+      }
+      local ??= portrait(ctx!, c.width, role);
+      local(...frame);
+    }
+    function scrolling() {
+      scrollingUntil = performance.now() + 110;
+    }
     const quiet = matchMedia("(prefers-reduced-motion: reduce)").matches;
     const center = () => {
       look.current = { x: 0, y: 0 };
     };
     const follow = (event: PointerEvent) => {
       if (
-        quiet ||
+        !visible || performance.now() < scrollingUntil || quiet ||
         drag.current !== null ||
         event.pointerType === "touch" ||
         event.buttons
@@ -64,6 +89,8 @@ export function Companion({
     let id = 0,
       last = -100,
       previous = NaN,
+      previousMood = "",
+      previousOpen = -1,
       lift = 0,
       attention = 0,
       thought = 0,
@@ -75,13 +102,14 @@ export function Companion({
     function tick(now: number) {
       id = requestAnimationFrame(tick);
       if (
-        document.hidden ||
-        now - last < 32 ||
+        document.hidden || pending ||
+        (now < scrollingUntil && mood.current !== "speaking") ||
+        now - last < (drag.current !== null || mood.current !== "rest" || mouth.current.open > 0 ? 32 : 62) ||
         (quiet &&
           previous === yaw.current &&
           mouth.current.open === 0 &&
-          last > 0 &&
-          now - last < 250)
+          previousMood === mood.current &&
+          previousOpen === 0 && last > 0)
       )
         return;
       const ease = 1 - Math.exp(-Math.min(100, now - last) / 130);
@@ -97,6 +125,8 @@ export function Companion({
       pupilY += (look.current.y - pupilY) * fast;
       last = now;
       previous = yaw.current;
+      previousMood = mood.current;
+      previousOpen = mouth.current.open;
       const target = quiet ? 0 : gesture(mouth.current);
       lift = blend(lift, target);
       draw(
@@ -115,16 +145,36 @@ export function Companion({
         pupilY,
       );
     }
+    // Reduced motion uses a single static drawing unless the pose or speech changes.
+    if (!quiet && typeof Worker !== "undefined" && typeof OffscreenCanvas !== "undefined") {
+      try {
+        worker = new Worker(new URL("../lib/portrait.worker.ts", import.meta.url));
+        worker.onmessage = ({ data }: MessageEvent<ImageBitmap>) => {
+          pending = false;
+          if (visible) {
+            ctx.clearRect(0, 0, c.width, c.height);
+            ctx.drawImage(data, 0, 0);
+          }
+          data.close();
+        };
+        worker.onerror = (event) => { event.preventDefault(); fallback(); };
+        worker.onmessageerror = fallback;
+      } catch { fallback(); }
+    }
+    window.addEventListener("scroll", scrolling, {passive:true});
     // Pause software rendering when the preview scrolls off screen.
     const visibility = new IntersectionObserver(([entry]) => {
       cancelAnimationFrame(id);
-      if (entry.isIntersecting) tick(performance.now());
+      visible = entry.isIntersecting;
+      if (visible) tick(performance.now());
     });
     visibility.observe(c);
     tick(performance.now());
     return () => {
       cancelAnimationFrame(id);
       visibility.disconnect();
+      worker?.terminate();
+      window.removeEventListener("scroll", scrolling);
       window.removeEventListener("pointermove", follow, true);
       document.documentElement.removeEventListener("pointerleave", center);
       window.removeEventListener("blur", center);

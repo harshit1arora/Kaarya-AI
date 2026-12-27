@@ -3,7 +3,7 @@ import {Assignment} from "@/components/Assignment";
 import {useState} from "react";
 import {ArrowRight, Upload} from "lucide-react";
 import {useContext} from "react";
-import {WorkProfile} from "@/components/WorkerGuide";
+import {WorkProfile} from "@/components/WorkProfile";
 import {practiceFor,compilePack,organizerPacks,type Pack} from "@/lib/organizer";
 import "./organizer.css";
 

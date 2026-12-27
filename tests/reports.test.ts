@@ -259,8 +259,16 @@ test("shared report API isolates workers and preserves decisions across resubmis
   const first = await post(submit);
   assert.equal(first.status, 200);
   const { version } = await first.json();
+  const lookup = "?task=" + encodeURIComponent(id);
+  const summary = (await (await get(lookup + "&summary=1")).json()).task;
+  assert.equal(summary.state, "Expert Review");
+  assert.equal(summary.sharedVersion, version);
+  assert.equal(summary.evidence, undefined);
+  assert.equal((await (await get(lookup)).json()).task.id, id);
+  assert.equal((await get("?task=../invalid")).status, 400);
   assert.equal((await post(submit)).status, 409);
   session = { id: "bob", name: "Bob" };
+  assert.equal((await (await get(lookup)).json()).task, null);
   assert.equal((await (await get()).json()).record, undefined);
   assert.equal(
     (await post({ action: "approve", id, owner, version })).status,

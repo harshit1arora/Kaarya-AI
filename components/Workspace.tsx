@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useRef, type ReactNode } from "react";
 import {
   ArrowRight,
@@ -25,24 +26,24 @@ export function SpaceHeader({
 }) {
   return (
     <header className="space-header">
-      <a className="space-brand" href={setup ? "/" : "/app"}>
+      <Link prefetch={false} className="space-brand" href={setup ? "/" : "/app"}>
         <Brand />
-      </a>
+      </Link>
       <div>
         <ThemeSwitch />
         {setup ? (
-          <a href="/" className="space-link">
+          <Link prefetch={false} href="/" className="space-link">
             Exit setup
-          </a>
+          </Link>
         ) : editing ? (
-          <a href="/app" className="space-link">
+          <Link prefetch={false} href="/app" className="space-link">
             Close
-          </a>
+          </Link>
         ) : (
-          <a href="/app/profile" className="space-link">
+          <Link prefetch={false} href="/app/profile" className="space-link">
             <UserRound size={17} />
             Profile
-          </a>
+          </Link>
         )}
         {!setup && !editing && (
           <form action="/api/logout" method="post">
