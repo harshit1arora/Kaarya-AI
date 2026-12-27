@@ -37,3 +37,9 @@ jobs:
         env:
           DATABASE_URL: sqlite:///./ci-migration-check.db
       - run: python -m pytest -q
+      # Render builds this image, so build it here and check that the container starts.
+      - run: docker build -t kaarya-api .
+      - run: docker run -d --name api -p 8000:8000 kaarya-api
+      - run: curl --retry 30 --retry-delay 2 --retry-all-errors -fsS http://localhost:8000/health
+      - if: failure()
+        run: docker logs api
