@@ -259,6 +259,10 @@ def test_worker_to_reviewer_flow(client):
     pdf_text = "\n".join(page.extract_text() for page in pages)
     assert "Meter check" in pdf_text
     assert "Reading recorded for follow-up" in pdf_text
+    assert "Meter serial" in pdf_text and "meter_serial" not in pdf_text
+    assert "kWh" in pdf_text
+    assert " UTC" in pdf_text
+    assert "All checks passed" in pdf_text
     if os.getenv("KAARYA_TEST_PDF"):
         Path(os.environ["KAARYA_TEST_PDF"]).write_bytes(pdf.content)
 

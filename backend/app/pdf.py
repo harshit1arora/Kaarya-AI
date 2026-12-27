@@ -2,14 +2,38 @@ from __future__ import annotations
 
 import io
 import os
+from datetime import datetime, timezone
 from importlib.util import find_spec
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 
+def _label(dossier: dict, kind: str, key: str) -> str:
+    """The pack's wording for a field or step. Dossiers saved before labels were stored fall back to the id."""
+    label = dossier.get("labels", {}).get(kind, {}).get(key) or key.replace("_", " ")
+    return label[:1].upper() + label[1:]
+
+
+def _value(field: dict) -> str:
+    value = field.get("value")
+    if value is None or value == "":
+        return "Not recorded"
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    return f"{value} {field.get('unit') or ''}".strip()
+
+
+def _when(value: str | None) -> str:
+    if not value:
+        return ""
+    return datetime.fromisoformat(value).astimezone(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
+
+
 def render_dossier(dossier: dict, status: str) -> bytes:
     env = Environment(loader=FileSystemLoader(Path(__file__).parent / "templates"), autoescape=select_autoescape())
+    env.filters.update(value=_value, when=_when)
+    env.globals["label"] = lambda kind, key: _label(dossier, kind, key)
     html = env.get_template("dossier.html").render(dossier=dossier, status=status)
     try:
         from weasyprint import HTML
@@ -57,7 +81,7 @@ def _reportlab_fallback(dossier: dict, status: str) -> bytes:
     cell = styles["Normal"].clone("Cell", fontSize=7, leading=9)
     task = dossier["task"]
     blocks = [Paragraph("KAARYA AI - Expert dossier", styles["Title"]),
-              Paragraph(f"{escape(status)} | {escape(dossier['generatedAt'])}", styles["Normal"]), Spacer(1, 12),
+              Paragraph(f"{escape(status)} | Generated {escape(_when(dossier['generatedAt']))}", styles["Normal"]), Spacer(1, 12),
               Paragraph(escape(task["title"]), styles["Heading2"]),
               Paragraph(f"{escape(task['code'])} | Pack {escape(task['packId'])} v{escape(task['packVersion'])}", styles["Normal"])]
     if task.get("synthetic"):
@@ -65,8 +89,7 @@ def _reportlab_fallback(dossier: dict, status: str) -> bytes:
     blocks.append(Paragraph("Observations and evidence", styles["Heading2"]))
     rows = [["Field", "Value", "State", "Evidence ID"]]
     for name, field in task["fields"].items():
-        value = str(field.get("value") if field.get("value") is not None else "Unresolved")
-        rows.append([name, Paragraph(escape(value), cell),
+        rows.append([Paragraph(escape(_label(dossier, "fields", name)), cell), Paragraph(escape(_value(field)), cell),
                      field.get("state", ""), field.get("evidenceId") or "Derived / none"])
     table = Table(rows, colWidths=[110, 150, 70, 181], repeatRows=1, hAlign="LEFT")
     table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e9eef6")),
@@ -76,10 +99,12 @@ def _reportlab_fallback(dossier: dict, status: str) -> bytes:
     blocks.append(Paragraph("Evidence register", styles["Heading2"]))
     for evidence in task["evidence"]:
         blocks.append(Paragraph(escape(
-            f"{evidence['id']} | {evidence['type']} | {evidence['stepId']} | "
+            f"{evidence['id']} | {evidence['type']} | {_label(dossier, 'steps', evidence['stepId'])} | "
             f"quality: {evidence['quality']} | SHA-256: {evidence.get('sha256') or 'text note'}"
         ), styles["Normal"]))
     blocks.append(Paragraph("Validation and open questions", styles["Heading2"]))
+    if all(rule["result"] == "pass" for rule in task["validation"]) and not task["escalations"]:
+        blocks.append(Paragraph("All checks passed. No open questions.", styles["Normal"]))
     for rule in task["validation"]:
         if rule["result"] != "pass":
             blocks.append(Paragraph(escape(f"{rule['result'].upper()} {rule['ruleId']}: {rule['reason']}"), styles["Normal"]))
@@ -87,10 +112,8 @@ def _reportlab_fallback(dossier: dict, status: str) -> bytes:
         blocks.append(Paragraph(escape(f"Escalation: {escalation['workerRequest']} ({escalation['status']})"), styles["Normal"]))
     blocks.append(Paragraph("Expert review", styles["Heading2"]))
     review = task["reviewer"]
-    blocks.append(Paragraph(escape(
-        f"{review.get('name') or 'Awaiting qualified reviewer'} | "
-        f"{review.get('qualification') or ''} | {review.get('signedAt') or ''}"
-    ), styles["Normal"]))
+    signature = (review.get("name") or "Awaiting qualified reviewer", review.get("qualification"), _when(review.get("signedAt")))
+    blocks.append(Paragraph(escape(" | ".join(part for part in signature if part)), styles["Normal"]))
     if review.get("conclusion"):
         blocks.append(Paragraph(escape(review["conclusion"]), styles["Normal"]))
     if review.get("remarks"):
