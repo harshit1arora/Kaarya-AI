@@ -57,7 +57,7 @@ def test_sarvam_adapter_submit_poll_and_transcribe(monkeypatch):
     monkeypatch.setattr(processing.httpx, "Client", lambda **kwargs: client_type(transport=httpx.MockTransport(respond)))
     from pathlib import Path
     from app.schemas import TaskPackSpec
-    pack = TaskPackSpec.model_validate_json((Path(__file__).parents[1] / "packs/synthetic-meter.json").read_text())
+    pack = TaskPackSpec.model_validate_json((Path(__file__).parents[1] / "packs/synthetic-meter.json").read_text(encoding="utf-8"))
     assert processing.vision_submit(b"png-bytes", "image/png", pack, "identity", "evidence-1") == "job-1"
     assert processing.vision_poll("job-1") == ("completed", {"result": {"meter_serial": "M-42"}})
     assert processing.transcribe(b"audio-bytes", "audio/webm", "hi-IN") == ("meter serial M-42", "sarvam-stt")

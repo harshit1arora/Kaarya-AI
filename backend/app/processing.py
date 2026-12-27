@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import unicodedata
 import subprocess
 
 import cv2
@@ -113,19 +114,47 @@ _TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "sev
 _SCALES = {"thousand": 1_000, "lakh": 100_000, "lac": 100_000, "million": 1_000_000, "crore": 10_000_000}
 # Indian ("1,23,456") and western ("123,456") digit grouping.
 _DIGITS = r"\d+(?:,\d{2,3})*(?:\.\d+)?"
-_NUMBER_WORD = "|".join([*_UNITS, *_TEENS, *_TENS, *_SCALES, "hundred", "point", "and", "oh", "double", "triple"])
-_NUMBER_TOKEN = re.compile(rf"(?:[ \t]+|(?<=[a-z])-)?({_DIGITS}|(?:{_NUMBER_WORD})\b)", re.IGNORECASE)
+# Hindi numbers 0-99 are irregular, so each is listed. Index is the value.
+_HINDI = ("शून्य एक दो तीन चार पाँच छह सात आठ नौ दस ग्यारह बारह तेरह चौदह पंद्रह सोलह सत्रह अठारह उन्नीस "
+          "बीस इक्कीस बाईस तेईस चौबीस पच्चीस छब्बीस सत्ताईस अट्ठाईस उनतीस तीस इकतीस बत्तीस तैंतीस चौंतीस पैंतीस "
+          "छत्तीस सैंतीस अड़तीस उनतालीस चालीस इकतालीस बयालीस तैंतालीस चवालीस पैंतालीस छियालीस सैंतालीस अड़तालीस "
+          "उनचास पचास इक्यावन बावन तिरपन चौवन पचपन छप्पन सत्तावन अट्ठावन उनसठ साठ इकसठ बासठ तिरसठ चौंसठ पैंसठ "
+          "छियासठ सड़सठ अड़सठ उनहत्तर सत्तर इकहत्तर बहत्तर तिहत्तर चौहत्तर पचहत्तर छिहत्तर सतहत्तर अठहत्तर "
+          "उन्यासी अस्सी इक्यासी बयासी तिरासी चौरासी पचासी छियासी सत्तासी अट्ठासी नवासी नब्बे इक्यानवे बानवे "
+          "तिरानवे चौरानवे पचानवे छियानवे सत्तानवे अट्ठानवे निन्यानवे").split()
 
 
-def _number_phrase(text: str) -> list[str]:
-    """The run of number tokens at the start of text, broken by any other word or punctuation."""
-    tokens, position = [], 0
+def _nfc(text: str) -> str:
+    return unicodedata.normalize("NFC", text)
+
+
+_ENGLISH_UNIT = {value: word for word, value in _UNITS.items()}
+_HINDI_TOKENS = {_nfc(word): _ENGLISH_UNIT.get(value, str(value)) for value, word in enumerate(_HINDI)}
+_HINDI_TOKENS.update({_nfc(k): v for k, v in {
+    "पांच": "five", "छः": "six", "पन्द्रह": "fifteen", "सौ": "hundred", "हज़ार": "thousand",
+    "हजार": "thousand", "लाख": "lakh", "करोड़": "crore"}.items()})
+# \b does not work after Devanagari vowel signs, so word ends are spelled out.
+_END = r"(?![\w\u0900-\u097F])"
+_NUMBER_WORD = "|".join(sorted([*_UNITS, *_TEENS, *_TENS, *_SCALES, *_HINDI_TOKENS,
+                               "hundred", "point", "and", "oh", "double", "triple"], key=len, reverse=True))
+_NUMBER_TOKEN = re.compile(rf"(?:[ \t]+|(?<=[a-z])-)?({_DIGITS}|(?:{_NUMBER_WORD}){_END})", re.IGNORECASE)
+
+
+def _number_phrase(text: str) -> tuple[list[str], int]:
+    """The number tokens at the start of text and where they end. Empty if the phrase cannot be trusted."""
+    tokens, position, hindi = [], 0, False
     while match := _NUMBER_TOKEN.match(text, position):
-        tokens.append(match.group(1).lower())
+        word = match.group(1).lower()
+        hindi = hindi or word in _HINDI_TOKENS
+        tokens.append(_HINDI_TOKENS.get(word, word))
         position = match.end()
     while tokens and tokens[-1] in ("and", "point"):
         tokens.pop()
-    return tokens
+    # An unrecognised Hindi word after a Hindi number may be more of it ("चार हज़ार ढाई सौ").
+    if hindi and not re.match(rf"\s*(?:$|[.,;!?।]|(?:है|हैं|था|थी|और|लेकिन|यूनिट|kwh|units?){_END})",
+                              text[position:], re.IGNORECASE):
+        return [], position
+    return tokens, position
 
 
 def _whole(tokens: list[str]) -> float | None:
@@ -173,37 +202,97 @@ def _number(tokens: list[str]) -> float | None:
     return float(f"{int(whole)}." + "".join(t if t.isdigit() else str(_UNITS.get(t, 0)) for t in decimals))
 
 
+_CORRECTION = re.compile(
+    r"\b(?:sorry|i mean|correction|scratch that|no wait|wait no)\b|\bactually\s*,?\s*(?:it'?s\s+)?\w*\d|"
+    r"\d[\w-]*\s*,?\s*\bno\b\s*,?\s*[A-Za-z-]*\d|"
+    r"माफ़|माफ|गलती|नहीं नहीं|nahi nahi", re.IGNORECASE)
+_ANOTHER_DAY = re.compile(r"\byesterday\b|\blast (?:week|month|year|time)\b", re.IGNORECASE)
+_NEGATION = r"(?:\bnot\b|\bisn'?t\b|\bwasn'?t\b|नहीं|\bnahi\b)"
+_QUESTION = re.compile(r"^\s*(?:what|which|where|why|how|can|could|is|are|does|did|should)\b|क्या|\?\s*$", re.IGNORECASE)
+_EARLIER = re.compile(r"(?:\b(?:old|previous|last|earlier)\b|पिछली|पिछला|पुरानी|पुराना)\s+(?:[\w'’]+\s+){0,2}$", re.IGNORECASE)
+_NOT_A_VALUE = re.compile(r"^(?:missing|unreadable|unknown|damaged|not)\b", re.IGNORECASE)
+_CLAUSE_BREAK = re.compile(r"[,;]|\band\b|\bbut\b|और|लेकिन", re.IGNORECASE)
+
+
+def _number_at(sentence: str, start: int) -> tuple[float, int] | None:
+    sign = re.compile(r"\s*(-)?").match(sentence, start)
+    tokens, length = _number_phrase(sentence[sign.end():])
+    value = _number(tokens) if tokens else None
+    end = sign.end() + length
+    if value is None or re.match(r"\s*(?:,|or\b|या)\s*\d", sentence[end:]):
+        return None
+    return (-value if sign.group(1) else value), end
+
+
+def _text_at(sentence: str, start: int, pattern: str | None) -> tuple[str, int] | None:
+    start = re.compile(r"\s*").match(sentence, start).end()
+    if pattern:
+        match = re.compile(pattern, re.IGNORECASE).match(sentence, start)
+        # Whatever follows must end the value, or part of it would be dropped silently.
+        follows = rf"\s*(?:$|[.,;!?।]|(?:and|but|है|hai|और|लेकिन|on|at|in|of|as|is){_END})"
+        if not match or not re.match(follows, sentence[match.end():], re.IGNORECASE):
+            return None
+        return match.group(0), match.end()
+    match = re.compile(r"[^,.;?\n]+").match(sentence, start)
+    if not match:
+        return None
+    value = re.split(r"\s+(?:and|but|और|लेकिन)\s+(?=(?:the|it|i|there)\b)", match.group(0), flags=re.IGNORECASE)[0]
+    value = re.sub(r"\s+(?:है|hai)$", "", value.strip())
+    if not value or _NOT_A_VALUE.match(value):
+        return None
+    return value, start + len(match.group(0))
+
+
+def _field_matches(sentence: str, field, labels: list[str]):
+    """Yield every value offered for one field in one sentence."""
+    taken: list[tuple[int, int]] = []
+    for label in labels:
+        head = re.escape(label).replace(r"\ ", r"\s+").replace("number", r"(?:number\b|no\b\.?)")
+        if field.type != "number":
+            # "meter serial number is M42": "number" belongs to the label, not the value.
+            head += rf"(?:\s+(?:number\b|no\b\.?|id\b|नंबर{_END}))?"
+        head += rf"\s*(?:(?:is\b|at\b|was\b|=|:|है{_END})\s*)?"
+        for match in re.finditer(head, sentence, re.IGNORECASE):
+            if any(match.start() < end and start < match.end() for start, end in taken):
+                continue
+            taken.append(match.span())
+            before = sentence[:match.start()]
+            if _EARLIER.search(before):
+                continue
+            negated = re.match(rf"\s*(?:is\s+)?{_NEGATION}", sentence[match.end():], re.IGNORECASE)
+            found = None if negated else (
+                _number_at(sentence, match.end()) if field.type == "number"
+                else _text_at(sentence, match.end(), field.pattern))
+            if not found:
+                continue
+            value, end = found
+            clause = _CLAUSE_BREAK.split(before)[-1] + sentence[match.start():end]
+            after = rf"\s*(?:is\s+)?(?:{_NEGATION}|wrong\b|गलत)"
+            if re.search(_NEGATION, clause, re.IGNORECASE) or re.match(after, sentence[end:], re.IGNORECASE):
+                continue
+            yield value, sentence[match.start():end].strip()
+
+
 def extract_fields(text: str, pack: TaskPackSpec, step_id: str) -> list[dict]:
+    """Values the worker clearly stated. Anything doubtful is left out so the worker is asked again."""
+    text = _nfc(text)
     if re.search(r"\b(?:might|maybe|perhaps|approximately|around)\b|शायद|लगभग", text, re.IGNORECASE):
         return []
+    if _CORRECTION.search(text):
+        return []
+    sentences = [s for s in re.split(r"(?<=[.?!।])(?<!\bno\.)\s+|\n+", text) if not _QUESTION.search(s) and not _ANOTHER_DAY.search(s)]
     found = []
     for field in pack.fields:
-        if field.stepId != step_id or field.sourceKind == "calculated":
+        if field.stepId != step_id or field.sourceKind == "calculated" or field.type not in ("number", "text", "enum"):
             continue
         # Longest first, so "serial number" wins over a shorter label it overlaps.
-        labels = sorted([field.label, field.id.replace("_", " "), *field.aliases], key=len, reverse=True)
-        if field.type == "number":
-            for label in labels:
-                pattern = re.escape(label).replace(r"\ ", r"\s+") + r"\s*(?:is\b|=|:|at\b|was\b|है)?\s*(-)?"
-                match = re.search(pattern, text, re.IGNORECASE)
-                if not match:
-                    continue
-                tokens = _number_phrase(text[match.end():])
-                value = _number(tokens) if tokens else None
-                if value is not None:
-                    found.append({"fieldId": field.id, "value": -value if match.group(1) else value,
-                                  "unit": field.unit, "confidence": None, "rule": "label-number",
-                                  "matchedText": f"{match.group(0)}{' '.join(tokens)}".strip()})
-                    break
-        elif field.type in ("text", "enum"):
-            for label in labels:
-                # "meter serial number is M42": "number" belongs to the label, not the value.
-                pattern = (re.escape(label).replace(r"\ ", r"\s+") +
-                           r"(?:\s+(?:number\b|no\b\.?|id\b))?\s*(?:is\b|=|:|है)?\s*([^,.;\n]+)")
-                match = re.search(pattern, text, re.IGNORECASE)
-                value = re.sub(r"\s+(?:है|hai)$", "", match.group(1).strip()) if match else ""
-                if value:
-                    found.append({"fieldId": field.id, "value": value, "unit": field.unit,
-                                  "confidence": None, "matchedText": match.group(0), "rule": "label-text"})
-                    break
+        labels = sorted({_nfc(x) for x in [field.label, field.id.replace("_", " "), *field.aliases]}, key=len,
+                        reverse=True)
+        offers = [offer for sentence in sentences for offer in _field_matches(sentence, field, labels)]
+        distinct = {re.sub(r"[\s-]", "", str(value)).casefold() for value, _ in offers}
+        if len(distinct) != 1:
+            continue
+        value, matched = offers[0]
+        found.append({"fieldId": field.id, "value": value, "unit": field.unit, "confidence": None,
+                      "matchedText": matched, "rule": "label-number" if field.type == "number" else "label-text"})
     return found

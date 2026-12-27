@@ -6,7 +6,7 @@ import pytest
 from app.processing import extract_fields
 from app.schemas import TaskPackSpec
 
-PACK = TaskPackSpec.model_validate(json.loads((Path(__file__).parents[1] / "packs/synthetic-meter.json").read_text()))
+PACK = TaskPackSpec.model_validate(json.loads((Path(__file__).parents[1] / "packs/synthetic-meter.json").read_text(encoding="utf-8")))
 
 
 def values(text, step):
@@ -34,3 +34,65 @@ def test_ambiguous_number_is_not_guessed(spoken):
 ])
 def test_serial_excludes_label_words(text):
     assert values(text, "identity") == ["M42"]
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("The old reading was 3000 and the reading is 4521", [4521]),
+    ("पिछली रीडिंग 3000 थी, मीटर रीडिंग 4521 है", [4521]),
+    ("reading is 4521 and the meter reading is 4521", [4521]),
+    ("मीटर रीडिंग 4521 है", [4521]),
+    ("रीडिंग चार हज़ार पाँच सौ है", [4500]),
+    ("रीडिंग चार हजार पांच सौ पच्चीस", [4525]),
+    ("The meter reading is 4521. Is it safe?", [4521]),
+    ("The seal is not broken and the reading is 4521", [4521]),
+])
+def test_reading_in_messy_speech(text, expected):
+    assert values(text, "reading") == expected
+
+
+@pytest.mark.parametrize("text", [
+    "The meter reading is not 4521", "reading 4521 नहीं है", "Reading is 4521, sorry, 4512",
+    "Reading is 4521, actually 4512", "reading is 4521 or 4512", "reading is 4521 and the reading is 4512",
+    "Is the meter reading 4521?", "What is the reading, 4521?", "The previous reading was 3000",
+    "रीडिंग साढ़े चार हज़ार है", "रीडिंग चार हज़ार ढाई सौ",
+])
+def test_unsure_reading_asks_again(text):
+    assert values(text, "reading") == []
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("serial number is M42 and the seal is broken", ["M42"]),
+    ("serial number is M 42", ["M 42"]),
+    ("serial number is M-42.", ["M-42"]),
+    ("मीटर सीरियल नंबर M42 है", ["M42"]),
+    ("meter serial M-42. Is this meter safe to leave?", ["M-42"]),
+])
+def test_serial_in_messy_speech(text, expected):
+    assert values(text, "identity") == expected
+
+
+@pytest.mark.parametrize("text", [
+    "The serial number is not M42", "the serial number is missing", "serial number is unreadable",
+    "what is the serial number?", "serial number is M42, sorry, M43", "serial number is M 42 17",
+])
+def test_unsure_serial_asks_again(text):
+    assert values(text, "identity") == []
+
+
+def test_pack_without_a_pattern_still_rejects_non_values():
+    plain = PACK.model_copy(deep=True)
+    plain.fields[0].pattern = None
+    for text in ("serial number is missing", "serial number is not M42", "what is the serial number?"):
+        assert extract_fields(text, plain, "identity") == []
+
+
+@pytest.mark.parametrize("text", [
+    "reading is 4521 no 4512", "reading was 4521 yesterday", "last week the meter reading was 4521",
+])
+def test_bare_correction_or_old_day_asks_again(text):
+    assert values(text, "reading") == []
+
+
+def test_serial_no_is_the_same_as_serial_number():
+    assert values("serial no. is AB-1234-C", "identity") == ["AB-1234-C"]
+    assert values("serial number M42, no leaks", "identity") == ["M42"]
