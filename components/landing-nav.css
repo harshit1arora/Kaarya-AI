@@ -10,6 +10,13 @@ body .landing-float {
 body .landing-float[data-raised="true"] {
   transform: translateY(var(--nav-lift));
 }
+body .landing-float[data-tucked="true"]:not(:has(:focus-visible)) {
+  transform: translateY(calc(-100% - 64px - env(safe-area-inset-top, 0px)));
+  pointer-events: none;
+}
+body .landing-float:has(:focus-visible) {
+  transition: none;
+}
 body .landing-float .landing-nav {
   background: var(--surface);
   backdrop-filter: none;

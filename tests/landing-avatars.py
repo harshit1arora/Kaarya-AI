@@ -64,6 +64,8 @@ with sync_playwright() as pw:
         for i,label in enumerate(["Spoken observation","Photo quality check","Unresolved question"]):
             interact(page.locator(".preview-controls button").nth(i))
             expect(page.locator(".sample-note small")).to_have_text(label)
+        page.evaluate("scrollBy(0,-100)")
+        page.wait_for_function("document.querySelector('.landing-float').getBoundingClientRect().top >= 0")
         interact(page.locator(".float-brand"))
         interact(page.locator(".try-actions button"))
         assert page.evaluate("JSON.parse(sessionStorage.getItem('kaarya:guest-preview')).profession") == roles[-1]
