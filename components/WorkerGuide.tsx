@@ -62,12 +62,14 @@ export function WorkerGuide({
     latest && latest.stepId === step?.id && !answered ? latest : undefined;
   const editable =
     !!task && task.state !== "Reviewed" && task.state !== "Expert Review";
+  // A manager approves the record only, so never call them an expert.
+  const reviewer = task?.managerName ? "manager" : "reviewer";
   const hint = !task
-    ? "Your coordinator assigns work here. Refresh to check for a new task."
+    ? "Your manager assigns work here. Refresh to check for a new task."
     : task.state === "Reviewed"
-      ? "Your expert has reviewed the report. Read their conclusion below."
+      ? `Your ${reviewer} has reviewed the report. Read their feedback below.`
       : task.state === "Expert Review"
-        ? "Your report is with the expert. Refresh to check for feedback."
+        ? `Your report is with your ${reviewer}. Refresh to check for feedback.`
         : report
           ? "Check the readings and their sources before sending your report."
           : recording
@@ -75,7 +77,7 @@ export function WorkerGuide({
             : reply
               ? reply.text
               : task.correction && !task.correction.resolved
-                ? "Your reviewer requested a correction. Check the feedback below."
+                ? `Your ${reviewer} requested a correction. Check the feedback below.`
                 : issue?.reason ||
                   instruction ||
                   "Check your evidence and complete this step.";
