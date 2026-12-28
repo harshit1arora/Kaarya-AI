@@ -112,6 +112,16 @@ def test_bridge_token_enrolls_and_rejects_tampering(monkeypatch):
         enrolled = current_user(f"Bearer kaarya.{encoded}.{signature}", db)
         assert enrolled.role == "admin"
         assert enrolled.verified_email == "admin@example.com"
+
+        def team_session(flag):
+            claims = dict(payload, sub="c"*64, email=None, emailVerified=False, teamAdmin=flag)
+            data = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+            mac = hmac.new(secret.encode(), data.encode(), hashlib.sha256).hexdigest()
+            return current_user(f"Bearer kaarya.{data}.{mac}", db)
+        assert team_session(True).role == "admin"
+        with pytest.raises(HTTPException) as denied:
+            team_session(False)
+        assert denied.value.status_code == 403
         altered = signature[:-1] + ("0" if signature[-1] != "0" else "1")
         with pytest.raises(HTTPException) as error:
             current_user(f"Bearer kaarya.{encoded}.{altered}", db)
@@ -259,6 +269,10 @@ def test_worker_to_reviewer_flow(client):
     pdf_text = "\n".join(page.extract_text() for page in pages)
     assert "Meter check" in pdf_text
     assert "Reading recorded for follow-up" in pdf_text
+    assert "Meter serial" in pdf_text and "meter_serial" not in pdf_text
+    assert "kWh" in pdf_text
+    assert " UTC" in pdf_text
+    assert "All checks passed" in pdf_text
     if os.getenv("KAARYA_TEST_PDF"):
         Path(os.environ["KAARYA_TEST_PDF"]).write_bytes(pdf.content)
 
@@ -463,3 +477,220 @@ def test_audit_verifier_detects_modified_database_event(client):
         event.detail = {"changed": True}
         db.commit()
     assert api.get(path).json() == {"valid": False, "brokenAt": 1}
+
+def test_admin_directory_permissions_and_deadline(client):
+    api, acting = client
+    people = api.get("/api/v1/users").json()
+    assert len(people) == 4 and all(p["joined"] for p in people)
+    assert api.post("/api/v1/users/worker/role", json={"role": "admin"}).status_code == 403
+    assert api.post("/api/v1/users/admin/role", json={"role": "worker"}).status_code == 403
+    spec = api.get("/api/v1/packs").json()[0]
+    body = dict(code="DIR-1", title="Assignment", packId=spec["id"], packVersion=spec["version"],
+                reviewerId="reviewer", assigneeId="worker", dueAt="2001-01-01T00:00:00Z")
+    assert api.post("/api/v1/tasks", json=body).status_code == 422
+    body["dueAt"] = "2099-01-01T00:00:00Z"
+    created = api.post("/api/v1/tasks", json=body)
+    assert created.status_code == 201 and created.json()["dueAt"].startswith("2099")
+    assert api.post("/api/v1/users/reviewer/role", json={"role": "worker"}).status_code == 409
+    for role in ("worker", "reviewer"):
+        acting["id"] = role
+        assert api.get("/api/v1/users").status_code == 403
+        assert api.post("/api/v1/tasks", json=body).status_code == 403
+
+
+def test_manager_direct_approval_scope(client):
+    from app.models import Task, Escalation
+    api, acting = client
+    pack = api.get("/api/v1/packs").json()[0]
+    result = api.post("/api/v1/tasks", json=dict(
+        code="DIRECT", title="Check count", packId=pack["id"], packVersion=pack["version"],
+        assigneeId="worker"))
+    assert result.status_code == 201
+    record = result.json()
+    assert record["reviewerId"] == "admin" and record["managerName"] == "Admin"
+    with api.app.state.test_session_factory() as db:
+        db.add(Profile(user_id="different-admin", display_name="Other manager", role="admin"))
+        db.get(Task, record["id"]).state = "Expert Review"
+        db.add(Escalation(id="Q", task_id=record["id"], reason="Safety", worker_request="Is it safe?"))
+        db.commit()
+    path = "/api/v1/tasks/" + record["id"] + "/review"
+    approval = dict(decision="sign_off", remarks="Record checked")
+    for actor in ("worker", "reviewer", "different-admin"):
+        acting["id"] = actor
+        assert command(api, path, record["version"], approval).status_code == 403
+    acting["id"] = "admin"
+    assert command(api, path, record["version"], dict(approval, conclusion="Safe")).status_code == 422
+    approved = command(api, path, record["version"], approval)
+    assert approved.status_code == 200
+    assert approved.json()["reviewer"]["conclusion"] is None
+    assert approved.json()["escalations"][0]["status"] == "open"
+    # The deployed image prints this template; machines without Pango use the ReportLab layout.
+    from app.pdf import render_html
+    dossier = api.get("/api/v1/tasks/" + record["id"] + "/dossier.json").json()
+    html = render_html(dossier, "Reviewed")
+    assert "Manager review" in html and "Approval covers the task record only" in html
+    assert "Expert" not in html and "None" not in html and "Record checked" in html
+
+
+def test_checklist_calculations_reach_the_report(client):
+    from app.models import Candidate, Task
+    from app.pdf import _reportlab_fallback, render_html
+    from app.service import dossier_content
+    api, acting = client
+    pack = dict(
+        id="count", version="1", title="Count", steps=[dict(id="s", order=1, title="Count", fieldIds=["seen", "listed"])],
+        fields=[dict(id=f, label=f, type="number", stepId="s", required=True) for f in ("seen", "listed")],
+        calculations=[dict(id="gap", label="Count minus record", expression="seen - listed", inputs=["seen", "listed"]),
+                      dict(id="ratio", label="Ratio", expression="seen / (listed - listed)", inputs=["seen", "listed"])])
+    assert api.post("/api/v1/packs", json=pack).status_code == 201
+    record = api.post("/api/v1/tasks", json=dict(code="CALC", title="Count", packId="count", packVersion="1",
+                                                 assigneeId="worker")).json()
+    acting["id"] = "worker"
+    path = "/api/v1/tasks/" + record["id"]
+    # A phone photo of a paper record counts as a document.
+    record = command(api, path + "/evidence", record["version"], files={"file": ("slip.png", photo(), "image/png")},
+                     data={"step_id": "s", "type": "document", "label": "Slip"}).json()
+    proof = record["evidence"][0]["id"]
+    # Nothing is calculated from missing or unconfirmed readings.
+    assert [c["value"] for c in record["calculations"]] == [None, None]
+    def add(field, value, status):
+        with api.app.state.test_session_factory() as db:
+            db.add(Candidate(id="C-" + field, task_id=record["id"], field_id=field, value=value, status=status,
+                             evidence_id=proof, source_kind="measured"))
+            db.commit()
+    add("seen", 22, "confirmed")
+    add("listed", 24, "proposed")
+    assert api.get(path).json()["calculations"][0]["value"] is None
+    with api.app.state.test_session_factory() as db:
+        db.get(Candidate, "C-listed").status = "confirmed"
+        db.commit()
+    assert [c["value"] for c in api.get(path).json()["calculations"]] == [-2, None]
+    with api.app.state.test_session_factory() as db:
+        dossier = dossier_content(db, db.get(Task, record["id"]))
+    html = render_html(dossier, "In Progress")
+    assert "Count minus record" in html and ">-2<" in html and "Not available" in html
+    assert _reportlab_fallback(dossier, "In Progress").startswith(b"%PDF")
+
+
+def test_retry_after_a_lost_reply_changes_nothing_twice(client):
+    api, actor = client
+    actor["id"] = "admin"
+    pack = TaskPackSpec(id="retry", version="1", title="Retry", organizer="Test", taskType="Other", synthetic=True,
+                        steps=[dict(id="look", order=1, title="Look", instruction="Look", fieldIds=["seen"])],
+                        fields=[dict(id="seen", label="Seen", type="text", required=False, stepId="look")])
+    assert api.post("/api/v1/packs", json=pack.model_dump(mode="json")).status_code == 201
+    body = dict(code="RETRY-1", title="Retry", packId="retry", packVersion="1", assigneeId="worker")
+    first = api.post("/api/v1/tasks", json=body).json()
+    again = api.post("/api/v1/tasks", json=body)
+    assert again.is_success and again.json()["id"] == first["id"]
+    assert api.post("/api/v1/tasks", json={**body, "title": "Something else"}).status_code == 409
+
+    actor["id"], path = "worker", f"/api/v1/tasks/{first['id']}"
+    done = command(api, path + "/steps/look/complete", first["version"]).json()
+    sent = command(api, path + "/submit", done["version"], key="submit-1")
+    retried = command(api, path + "/submit", done["version"], key="submit-1")
+    assert sent.is_success and retried.is_success and retried.json()["version"] == sent.json()["version"]
+    assert command(api, path + "/submit", done["version"], key="submit-2").status_code == 409
+
+    actor["id"] = "admin"
+    choice = dict(decision="sign_off", remarks=" Thanks ")
+    approved = command(api, path + "/review", sent.json()["version"], choice, key="review-1")
+    retried = command(api, path + "/review", sent.json()["version"], choice, key="review-1")
+    assert approved.is_success and retried.is_success and retried.json()["version"] == approved.json()["version"]
+    assert command(api, path + "/review", sent.json()["version"], {**choice, "remarks": "No"}, key="review-1").status_code == 409
+    assert [a["action"] for a in retried.json()["audit"]].count("Manager approved task record") == 1
+
+    actor["id"] = "worker"
+    other = api.get(path).json()
+    assert other["state"] == "Reviewed"
+
+
+def test_damaged_files_are_kept_but_never_count(client):
+    api, actor = client
+    actor["id"] = "admin"
+    pack = TaskPackSpec(id="files", version="1", title="Files", organizer="Test", taskType="Other", synthetic=True,
+                        steps=[dict(id="slip", order=1, title="Slip", instruction="Add it", fieldIds=["listed"],
+                                    evidenceRequired=[dict(type="document", label="Slip", min=1)])],
+                        fields=[dict(id="listed", label="Listed", type="number", required=False, stepId="slip")])
+    api.post("/api/v1/packs", json=pack.model_dump(mode="json"))
+    task = api.post("/api/v1/tasks", json=dict(code="FILES-1", title="Files", packId="files", packVersion="1",
+                                                assigneeId="worker")).json()
+    actor["id"], path = "worker", f"/api/v1/tasks/{task['id']}"
+    for name, content, mime in (("cut.pdf", b"%PDF-1.4 cut off", "application/pdf"), ("x" * 300 + ".jpg", b"\xff\xd8\xff cut off", "image/jpeg")):
+        saved = command(api, path + "/evidence", task["version"], files={"file": (name, content, mime)},
+                        data=dict(step_id="slip", type="document", label=name))
+        assert saved.is_success, saved.text
+        task = saved.json()
+        assert task["evidence"][-1]["quality"] == "unreadable" and len(task["evidence"][-1]["label"]) <= 240
+    assert command(api, path + "/steps/slip/complete", task["version"]).status_code == 409
+    fake = command(api, path + "/evidence", task["version"], files={"file": ("a.jpg", b"<script>", "image/jpeg")},
+                   data=dict(step_id="slip", type="document", label="a"))
+    assert fake.status_code == 415 and "not a real" in fake.json()["detail"]
+    saved = api.get(f"{path}/evidence/{task['evidence'][0]['id']}/file")
+    assert saved.headers["content-disposition"] == "attachment"
+    assert saved.headers["x-content-type-options"] == "nosniff" and "no-store" in saved.headers["cache-control"]
+
+
+def test_every_endpoint_checks_who_is_asking(client):
+    """Covers new endpoints automatically. Add one here only if it is meant to be public."""
+    api, actor = client
+    public = {"/health"}
+    manager_only = {("GET", "/api/v1/users"), ("POST", "/api/v1/users/{user_id}/role"), ("POST", "/api/v1/packs"), ("POST", "/api/v1/tasks")}
+    actor["id"] = "admin"
+    pack = TaskPackSpec(id="who", version="1", title="Who", organizer="Test", taskType="Other", synthetic=True,
+                        steps=[dict(id="look", order=1, title="Look", instruction="Look", fieldIds=["seen"])],
+                        fields=[dict(id="seen", label="Seen", type="text", required=False, stepId="look")])
+    api.post("/api/v1/packs", json=pack.model_dump(mode="json"))
+    task = api.post("/api/v1/tasks", json=dict(code="WHO-1", title="Who", packId="who", packVersion="1", assigneeId="worker")).json()
+    actor["id"] = "worker"
+    task = command(api, f"/api/v1/tasks/{task['id']}/turns", task["version"], dict(text="Seen: yes", lang="en-IN")).json()
+    ids = dict(task_id=task["id"], evidence_id=task["evidence"][0]["id"], field_id="seen", conflict_id="x", step_id="look",
+               user_id="worker", pack_id="who", version="1")
+    bodies = {"turns": dict(text="x", lang="en-IN"), "fields": dict(fieldId="seen", evidenceId=ids["evidence_id"], value="x"),
+              "confirm": dict(candidateId="x"), "resolve": dict(candidateId="x"), "escalations": dict(request="x"),
+              "review": dict(decision="return", remarks="x"), "role": dict(role="reviewer", qualification="x"),
+              "packs": pack.model_dump(mode="json"),
+              "tasks": dict(code="WHO-2", title="x", packId="who", packVersion="1", assigneeId="worker")}
+
+    def ask(method, path):
+        url, name = path.format(**ids), path.rsplit("/", 1)[-1]
+        if name == "evidence":
+            return command(api, url, task["version"], files={"file": ("a.png", photo(), "image/png")},
+                           data=dict(step_id="look", type="photo", label="a")).status_code
+        return (api.get(url) if method == "GET" else command(api, url, task["version"], bodies.get(name, {}))).status_code
+
+    routes = [(method, route.path) for route in app.routes if getattr(route, "dependant", None)
+              for method in route.methods if route.path not in public]
+    assert len(routes) > 20
+    signed_in = app.dependency_overrides.pop(current_user)
+    assert {route: ask(*route) for route in routes if ask(*route) != 401} == {}
+    app.dependency_overrides[current_user] = signed_in
+    actor["id"] = "other-reviewer"  # signed in, but neither this task's reviewer nor its worker
+    refused = [r for r in routes if "{task_id}" in r[1] or r in manager_only]
+    assert {route: ask(*route) for route in refused if ask(*route) != 403} == {}
+    actor["id"] = "worker"
+    assert {route: ask(*route) for route in manager_only if ask(*route) != 403} == {}
+
+
+def test_oversized_text_is_refused(client):
+    api, actor = client
+    actor["id"] = "worker"
+    assert command(api, "/api/v1/tasks/none/turns", 1, dict(text="a" * 4001, lang="en-IN")).status_code == 422
+
+
+def test_manager_access_ends_when_the_address_is_removed(monkeypatch):
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    monkeypatch.setenv("KAARYA_BRIDGE_SECRET", "b" * 40)
+
+    def role():
+        body = base64.urlsafe_b64encode(json.dumps(dict(aud="kaarya-api", sub="c" * 64, name="Lead", email="lead@example.invalid",
+                                                        emailVerified=True, exp=int(time.time()) + 60)).encode()).decode().rstrip("=")
+        token = f"kaarya.{body}." + hmac.new(b"b" * 40, body.encode(), hashlib.sha256).hexdigest()
+        with sessionmaker(bind=engine, expire_on_commit=False)() as db:
+            return current_user("Bearer " + token, db).role
+
+    monkeypatch.setenv("KAARYA_ADMIN_EMAILS", "lead@example.invalid")
+    assert role() == "admin"
+    monkeypatch.setenv("KAARYA_ADMIN_EMAILS", "someone@example.invalid")
+    assert role() == "worker"

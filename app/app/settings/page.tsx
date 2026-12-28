@@ -1,5 +1,5 @@
 "use client";
-import { WorkProfile } from "@/components/WorkProfile";
+import { GuestPractice, WorkProfile } from "@/components/WorkProfile";
 import { AccountFrame } from "@/components/Account";
 import { useContext, useState, useEffect } from "react";
 import {
@@ -42,6 +42,7 @@ function Toggle({
   );
 }
 export default function SettingsPage() {
+  const guest = useContext(GuestPractice);
   const profile = useContext(WorkProfile);
   // Wait for device preferences before allowing edits to the server defaults.
   const [ready, setReady] = useState(false);
@@ -137,7 +138,7 @@ export default function SettingsPage() {
             />
           ))}
         </section>
-        {!process.env.NEXT_PUBLIC_BACKEND_URL && (
+        {(guest || !process.env.NEXT_PUBLIC_BACKEND_URL) && (
           <>
             <details className="ka-pref">
               <summary>
@@ -201,8 +202,9 @@ export default function SettingsPage() {
                 </div>
               </dl>
               <p>
-                Drafts stay in this browser. Submission shares the report and
-                attachments with authorized reviewers. Live voice uses Sarvam.
+                Drafts stay in this browser. {guest
+                  ? "Practice reports stay in this guest workspace."
+                  : "Submission shares the report and attachments with authorized reviewers."} Live voice uses Sarvam.
                 Keep personal and patient information out of practice evidence.
               </p>
               <div className="ka-data">

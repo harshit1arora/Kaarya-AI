@@ -1,4 +1,4 @@
-import {sharedAllowed,tooLarge} from "@/lib/limits";
+import { sharedAllowed, tooLarge } from "@/lib/limits";
 import { OAuth2Client } from "google-auth-library";
 import { NextRequest, NextResponse } from "next/server";
 import { createHash } from "crypto";
@@ -14,14 +14,14 @@ export async function POST(req: NextRequest) {
   const credential = form.get("credential");
   const audience = process.env.GOOGLE_CLIENT_ID;
   if (!csrf || csrf !== form.get("g_csrf_token") || typeof credential !== "string" || !audience) return fail();
-  const bucket = process.env.VERCEL === "1" ? req.headers.get("x-real-ip") ?? "unproxied" : "local";
-  if (!await sharedAllowed("google:" + bucket, 20)) return new Response(null,{status:429});
+  const ip = process.env.VERCEL === "1" ? req.headers.get("x-real-ip") : null;
+  if (!await sharedAllowed("google:" + (ip ?? "local"), 60)) return new Response(null, { status: 429 });
   try {
     const ticket = await google.verifyIdToken({ idToken: credential, audience });
     const profile = ticket.getPayload();
     if (!profile?.sub || !profile.email_verified || !profile.email) return fail();
     await startSession(createHash("sha256").update("google:" + profile.sub).digest("hex"), (profile.name || profile.email).slice(0,80),profile.email);
-    return NextResponse.redirect(new URL("/app", req.url), 303);
+    return NextResponse.redirect(new URL(process.env.NEXT_PUBLIC_BACKEND_URL ? "/admin" : "/app", req.url), 303);
   } catch { return fail(); }
 }
 export function GET(req: NextRequest) {

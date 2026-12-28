@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { getPack } from "@/lib/taskpack";
 import { organizerPack, slots } from "@/lib/organizer";
+import { amount } from "@/lib/task-talk";
 import type { Task, Evidence } from "@/lib/types";
 import { PhotoProof } from "./PhotoProof";
 import "./report-book.css";
@@ -219,7 +220,7 @@ export function ReportBook({
                   <div>
                     <small>{f.label}</small>
                     <strong>
-                      {String(v.value)} {v.unit || f.unit}
+                      {amount(v.value, v.unit || f.unit)}
                     </strong>
                   </div>
                   {edit && (

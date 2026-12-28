@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import base64
 import json
+import math
+import re
 import uuid
 from datetime import datetime, timezone
 
@@ -22,9 +24,14 @@ def uid(prefix: str) -> str:
 
 
 def iso(value) -> str | None:
+    # The audit chain hashes this string, so it must depend only on the instant,
+    # never on the session timezone a driver happens to return. SQLite hands back
+    # naive datetimes; Postgres timestamptz hands back aware ones in the server's
+    # timezone. Without the conversion the same event hashes differently on each.
     if value is None:
         return None
-    return value.replace(tzinfo=value.tzinfo or timezone.utc).isoformat()
+    aware = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return aware.astimezone(timezone.utc).isoformat()
 
 
 def pack_for(db: Session, task: Task) -> TaskPackSpec:
@@ -37,7 +44,8 @@ def pack_for(db: Session, task: Task) -> TaskPackSpec:
 def get_task(db: Session, task_id: str, user: Profile, *, write: bool = False) -> Task:
     query = select(Task).where(Task.id == task_id)
     if write:
-        query = query.with_for_update()
+        # Someone may have changed the row while this request waited for the lock.
+        query = query.with_for_update().execution_options(populate_existing=True)
     task = db.scalar(query)
     if not task:
         raise HTTPException(404, "Task not found")
@@ -72,6 +80,13 @@ def mutation(db: Session, task: Task, user: Profile, key: str | None, version: i
     return True
 
 
+def already_applied(db: Session, task: Task, user: Profile, key: str | None, payload: object) -> bool:
+    """A decision locks the task, so recognise a retry of one whose reply was lost before checking the lock."""
+    return bool(key) and db.scalar(select(MutationReceipt.key).where(
+        MutationReceipt.task_id == task.id, MutationReceipt.actor_id == user.user_id, MutationReceipt.key == key
+    )) is not None and not mutation(db, task, user, key, task.version, payload)
+
+
 def audit(db: Session, task: Task, actor: Profile | str, action: str, detail: dict) -> None:
     prior = db.scalar(select(AuditEvent).where(AuditEvent.task_id == task.id).order_by(AuditEvent.sequence.desc()))
     sequence = prior.sequence + 1 if prior else 1
@@ -94,6 +109,12 @@ def finish(db: Session, task: Task, *, increment: bool = True) -> None:
     db.commit()
 
 
+def same_text(a, b) -> bool:
+    """Speech writes "SW6A" for a label that shows "SW-6A". Codes split in different places still differ."""
+    parts = [re.split(r"[\s-]+", str(x).strip().casefold()) for x in (a, b)]
+    return parts[0] == parts[1] or (min(map(len, parts)) == 1 and "".join(parts[0]) == "".join(parts[1]))
+
+
 def add_candidate(db: Session, task: Task, field_id: str, evidence: Evidence, value,
                   unit: str | None, confidence: float | None, source_kind: str,
                   matched_text: str | None = None, extractor: str | None = None,
@@ -110,7 +131,7 @@ def add_candidate(db: Session, task: Task, field_id: str, evidence: Evidence, va
         try:
             differs = abs(float(other.value) - float(value)) > tolerance
         except (ValueError, TypeError):
-            differs = str(other.value).casefold() != str(value).casefold()
+            differs = not same_text(other.value, value)
         if differs and not any(set(c.candidate_ids) == {other.id, candidate.id} for c in task.conflicts):
             db.add(Conflict(id=uid("CF"), task_id=task.id, field_id=field_id,
                             candidate_ids=[other.id, candidate.id]))
@@ -151,6 +172,19 @@ def task_view(db: Session, task: Task, *, urls: bool = True) -> dict:
                             "state": "confirmed", "derivedFrom": [item["evidenceId"] for item in source.values()]}
         except (ValueError, KeyError, TypeError, ZeroDivisionError):
             pass
+    calculations = []
+    for c in pack.calculations:
+        value = None
+        try:
+            if all(fields[name]["state"] == "confirmed" for name in c.inputs):
+                value = eval_formula(c.expression, {**pack.constants, **{name: float(fields[name]["value"]) for name in c.inputs}})
+                # Hide binary rounding noise such as 0.30000000000000004.
+                value = round(value, 6) if math.isfinite(value) else None
+                if value is not None and value.is_integer():
+                    value = int(value)
+        except (ValueError, KeyError, TypeError, ZeroDivisionError):
+            pass
+        calculations.append({"id": c.id, "label": c.label, "value": value})
     evidence = []
     for e in sorted(task.evidence, key=lambda e: e.captured_at):
         url = None
@@ -185,9 +219,10 @@ def task_view(db: Session, task: Task, *, urls: bool = True) -> dict:
             "packVersion": task.pack_version, "site": task.site, "location": task.location,
             "priority": task.priority, "state": task.state, "assignee": db.get(Profile, task.assignee_id).display_name,
             "assigneeId": task.assignee_id, "reviewerId": task.reviewer_id,
+            "managerName": owner.display_name if (owner := db.get(Profile, task.reviewer_id)).role == "admin" else None,
             "createdAt": iso(task.created_at), "updatedAt": iso(task.updated_at),
             "dueAt": iso(task.due_at), "stepStatus": task.step_status, "currentStepId": task.current_step_id,
-            "fields": fields, "evidence": evidence, "conflicts": conflicts,
+            "fields": fields, "calculations": calculations, "evidence": evidence, "conflicts": conflicts,
             "escalations": [{"id": e.id, "reason": e.reason, "workerRequest": e.worker_request,
                              "relatedEvidenceIds": e.related_evidence_ids, "observedFacts": [], "unresolvedIssues": [],
                              "requiredQualification": e.required_qualification, "createdAt": iso(e.created_at),
@@ -210,5 +245,7 @@ def task_view(db: Session, task: Task, *, urls: bool = True) -> dict:
 
 def dossier_content(db: Session, task: Task) -> dict:
     view = task_view(db, task, urls=False)
+    pack = pack_for(db, task)
     return {"schemaVersion": "1.0", "generatedAt": iso(utcnow()), "task": view,
+            "labels": {"fields": {f.id: f.label for f in pack.fields}, "steps": {s.id: s.title for s in pack.steps}},
             "auditHead": max(task.audit, key=lambda a: a.sequence).hash if task.audit else None}

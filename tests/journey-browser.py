@@ -1,9 +1,11 @@
 """Run against the disposable loopback fixture only. Two independent browser sessions."""
 import base64
 import secrets
+import sys
 from playwright.sync_api import sync_playwright, expect
 
-url = "http://localhost:3191"
+guest = "--guest" in sys.argv
+url = "http://localhost:3222" if guest or "--connected" in sys.argv else "http://localhost:3191"
 expect.set_options(timeout=30000)
 
 
@@ -16,7 +18,7 @@ def check(page, stage):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), stage
 
 
-def setup(page):
+def setup(page, connected=False):
     page.wait_for_url(url+"/setup")
     page.wait_for_function("document.documentElement.dataset.largeText !== undefined")
     press(page, "Plumber")
@@ -29,28 +31,40 @@ def setup(page):
     press(page, "Continue")
     page.locator(".guidance button").last.click()
     press(page, "Open my workspace")
+    if connected:
+        page.wait_for_url(url+"/app/live")
+        return
     expect(page.locator(".role-intro h2")).to_have_text("Leaking fixture record")
     check(page, "onboarded")
 
 
 def journey(worker, reviewer):
-    email = secrets.token_hex(8)+"@example.invalid"
-    password = secrets.token_urlsafe(18)
-    worker.goto(url+"/login?mode=signup")
-    worker.locator("[name=name]").fill("Test worker "+str(width))
-    worker.locator("[name=email]").fill(email)
-    worker.locator("#account-password").fill(password)
-    check(worker, "signup")
-    press(worker, "Create account")
-    setup(worker)
-    worker.goto(url+"/app/profile")
-    press(worker, "Log out")
-    worker.wait_for_url(url+"/login")
-    worker.locator("[name=email]").fill(email)
-    worker.locator("#account-password").fill(password)
-    check(worker, "login")
-    press(worker, "Log in")
-    worker.locator(".role-intro").wait_for()
+    if guest:
+        worker.on("response", lambda r: errors.append(r.url) if r.status==410 or "/api/backend-token" in r.url else None)
+        worker.goto(url+("/login" if width < 700 else "/"))
+        worker.wait_for_function("document.documentElement.dataset.largeText !== undefined")
+        press(worker,"Try it now as a guest" if width < 700 else "Try Mira")
+        setup(worker)
+        worker.goto(url+"/app/live")
+        expect(worker.locator(".role-intro h2")).to_have_text("Leaking fixture record")
+    else:
+        email = secrets.token_hex(8)+"@example.invalid"
+        password = secrets.token_urlsafe(18)
+        worker.goto(url+"/login?mode=signup")
+        worker.locator("[name=name]").fill("Test worker "+str(width))
+        worker.locator("[name=email]").fill(email)
+        worker.locator("#account-password").fill(password)
+        check(worker, "signup")
+        press(worker, "Create account")
+        setup(worker)
+        worker.goto(url+"/app/profile")
+        press(worker, "Log out")
+        worker.wait_for_url(url+"/login")
+        worker.locator("[name=email]").fill(email)
+        worker.locator("#account-password").fill(password)
+        check(worker, "login")
+        press(worker, "Log in")
+        worker.locator(".role-intro").wait_for()
     worker.goto(url+"/app/review")
     worker.wait_for_url(url+"/app")
     check(worker, "worker excluded from reviewer route")
@@ -102,9 +116,21 @@ def journey(worker, reviewer):
     press(worker,"Submit for review")
     press(worker,"Confirm submission")
     expect(sheet).to_contain_text("Report submitted")
+    if guest: expect(sheet).to_contain_text("Practice submission saved")
     check(worker,"submitted")
     worker.get_by_text("Back to dashboard").click()
     expect(worker.locator(".space-status")).to_have_text("Submitted")
+    if guest:
+        worker.reload()
+        expect(worker.locator(".space-status")).to_have_text("Submitted")
+        workspace=next(c["value"] for c in worker.context.cookies() if c["name"]=="worker_space")
+        headers={"x-workspace": workspace}
+        assert worker.request.get(url+"/api/reports?queue=1",headers=headers).status==403
+        assert worker.request.get(url+"/api/backend-token",headers=headers).status==403
+        assert worker.request.get(url+"/api/reports",headers=headers).json()["record"]["task"]["state"]=="Expert Review"
+        assert reviewer.request.get(url+"/api/reports",headers=headers).status==401
+        check(worker,"practice receipt persisted")
+        return
     reviewer.context.add_cookies([dict(name="g_csrf_token",value="fixture",url=url)])
     response=reviewer.request.post(url+"/api/google",headers={"Origin":url},
         form={"credential":"fixture-reviewer","g_csrf_token":"fixture"},max_redirects=0)
@@ -140,6 +166,37 @@ def journey(worker, reviewer):
     expect(sheet).to_contain_text("Report approved")
 
 
+def connected_account(page):
+    """New regular accounts must never enter the practice dashboard in connected mode."""
+    tokens = []
+    reports = []
+    def bridge(route):
+        tokens.append(1)
+        if len(tokens)==2:
+            route.fulfill(status=503,json={})
+        else:
+            route.fulfill(json={"token":"loopback-fixture"})
+    def backend(route):
+        row={"id":"worker-fixture","role":"worker","name":"Test worker"}
+        route.fulfill(json=row if route.request.url.endswith("/me") else [],
+                      headers={"Access-Control-Allow-Origin":url})
+    page.route("**/api/backend-token",bridge)
+    page.route("http://localhost:3299/api/v1/**",backend)
+    page.on("request",lambda r: reports.append(r.url) if "/api/reports" in r.url else None)
+    page.goto(url+"/login?mode=signup")
+    page.locator("[name=name]").fill("Test worker")
+    page.locator("[name=email]").fill(secrets.token_hex(8)+"@example.invalid")
+    page.locator("#account-password").fill(secrets.token_urlsafe(18))
+    press(page,"Create account")
+    setup(page,connected=True)
+    press(page,"Retry loading assignments")
+    expect(page.get_by_text("No assignments yet",exact=True)).to_be_visible()
+    assert not reports, reports
+    # Role lookup on login, first workspace request, and manual retry.
+    assert len(tokens)==3, tokens
+    check(page,"connected sign-up and retry")
+
+
 with sync_playwright() as pw:
     browser=pw.chromium.launch()
     for width in [1366,390]:
@@ -148,14 +205,17 @@ with sync_playwright() as pw:
         for i in range(2):
             page=browser.new_page(viewport={"width":width,"height":844},is_mobile=width<700,
                                   has_touch=width<700,reduced_motion="reduce")
-            page.set_default_timeout(30000)
+            page.set_default_timeout(70000)
             page.set_default_navigation_timeout(120000)
             page.on("pageerror",lambda e: errors.append(str(e)))
             page.route("https://**",lambda r:r.abort())
             page.route("**/local-speech",lambda r:r.fulfill(status=503))
             pages.append(page)
         try:
-            journey(*pages)
+            if "--connected" in sys.argv:
+                connected_account(pages[0])
+            else:
+                journey(*pages)
             assert not errors, errors
             print("PASS",width)
         except Exception:

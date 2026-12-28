@@ -165,6 +165,10 @@ body .rb-chip:hover {
   min-height: 120px;
   resize: vertical;
 }
+/* DaisyUI fixes the height, which cuts off text at this size and padding. */
+.rb-live :is(select, input:not([type="file"])) {
+  height: auto;
+}
 .rb-decision button,
 body .rb-chip,
 .rb-viewer header button,
@@ -428,6 +432,13 @@ body .rb-viewer img {
   bottom: 0;
   background: var(--paper);
   padding: 10px 0;
+}
+/* Short cards stay beside the top of a long one instead of floating halfway down it. */
+.assignment-grid .rb-live {
+  align-items: start;
+}
+.assignment-grid .rb-live > .card {
+  margin-block: 0;
 }
 .rb-live .rb-files > div {
   display: grid;

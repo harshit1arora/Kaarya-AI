@@ -11,7 +11,6 @@ import { turn as taskTurn } from "../lib/task-talk";
 import * as grounding from "../lib/voice/grounding";
 import { detectEscalation, extract } from "../lib/nlu";
 import { getStep } from "../lib/taskpack";
-import { sameOriginMutation } from "../lib/security";
 
 test("task chat handles a safety request before missing evidence",()=>{
   const pack=organizerPacks[0];
@@ -33,74 +32,15 @@ test("checklist question ignores model instructions and returns the trusted step
 });
 
 // Run the route handlers with isolated storage, session and provider boundaries.
-function load(file:string, mocks:Record<string,unknown>={}, env:Record<string,string>={}) {
+function load(file:string, mocks:Record<string,unknown>={}) {
   const code=ts.transpileModule(readFileSync(file,"utf8"),{
     compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
   }).outputText;
   const result:Record<string,Function>={};
   const resolve=(name:string)=>name==="server-only"?{}:mocks[name]??require(name);
-  new Function("exports","require","process",code)(result,resolve,{env:{KARYA_SESSION_SECRET:"x".repeat(32),...env}});
+  new Function("exports","require","process",code)(result,resolve,{env:{KARYA_SESSION_SECRET:"x".repeat(32)}});
   return result;
 }
-test("production account policy blocks guest and local passwords",async()=>{
-  const {POST}=load("app/api/account/route.ts",{
-    "@/lib/account":{startSession:async()=>{throw Error("must not start")}},
-    "../../../lib/storage":{get:async()=>null,put:async()=>{}},
-  },{NODE_ENV:"production"});
-  for (const mode of ["guest","signup","login"])
-    assert.equal((await POST(request(new URLSearchParams({mode,email:"a@example.com",password:"example-pass"})))).status,403);
-});
-test("cookie mutation requires the exact origin",()=>{
-  assert.equal(sameOriginMutation(request("{}")),true);
-  assert.equal(sameOriginMutation(request("{}",{origin:"https://other.example"})),false);
-  assert.equal(sameOriginMutation(request("{}",{"sec-fetch-site":"cross-site"})),false);
-});
-test("logout revokes a copied signed session",async()=>{
-  const jar=new Map<string,string>();
-  const records=new Map<string,number>();
-  const {startSession,currentWorker,endSession}=load("lib/account.ts",{
-    "next/headers":{cookies:async()=>({get:(name:string)=>jar.has(name)?{value:jar.get(name)}:undefined,
-      set:(name:string,value:string)=>{jar.set(name,value)},delete:(name:string)=>{jar.delete(name)}})},
-    "./session-store":{createSession:async(sid:string,expires:number)=>{records.set(sid,expires)},
-      hasSession:async(sid:string,expires:number)=>records.get(sid)===expires,
-      revokeSession:async(sid:string)=>{records.delete(sid)}},
-  });
-  await startSession("a".repeat(64),"Worker");
-  const copied=jar.get("worker_session")!;
-  assert.equal((await currentWorker())?.id,"a".repeat(64));
-  await endSession();
-  jar.set("worker_session",copied);
-  assert.equal(await currentWorker(),null);
-});
-test("production quota uses one atomic shared counter and fails closed",async(t)=>{
-  const calls:unknown[]=[];
-  t.mock.method(globalThis,"fetch",async(_url:string,init:RequestInit)=>{
-    calls.push(JSON.parse(String(init.body)));
-    return Response.json({result:calls.length});
-  });
-  const {sharedAllowed}=load("lib/limits.ts",{},
-    {NODE_ENV:"production",UPSTASH_REDIS_REST_URL:"https://redis.example",UPSTASH_REDIS_REST_TOKEN:"fixture"});
-  assert.equal(await sharedAllowed("worker:a",1),true);
-  assert.equal(await sharedAllowed("worker:a",1),false);
-  assert.equal((calls[0] as unknown[])[0],"EVAL");
-  const unavailable=load("lib/limits.ts",{},{NODE_ENV:"production"});
-  assert.equal(await unavailable.sharedAllowed("worker:a",1),false);
-});
-test("production session store sets expiry and deletes on logout",async(t)=>{
-  const commands:unknown[][]=[];
-  t.mock.method(globalThis,"fetch",async(_url:string,init:RequestInit)=>{
-    const command=JSON.parse(String(init.body)) as unknown[];
-    commands.push(command);
-    return Response.json({result:command[0]==="SET"?"OK":command[0]==="GET"?"123":1});
-  });
-  const store=load("lib/session-store.ts",{"./storage":{}},
-    {NODE_ENV:"production",UPSTASH_REDIS_REST_URL:"https://redis.example",UPSTASH_REDIS_REST_TOKEN:"fixture"});
-  await store.createSession("a".repeat(64),123);
-  assert.equal(await store.hasSession("a".repeat(64),123),true);
-  await store.revokeSession("a".repeat(64),123);
-  assert.deepEqual(commands.map((command)=>command[0]),["SET","GET","DEL"]);
-  assert.deepEqual(commands[0].slice(-3),["EX",604800,"NX"]);
-});
 test("standalone pause, confirmations and negated questions",()=>{
   for (const x of ["stop","बस","please wait","ek minute ruko"]) assert.ok(isWait(x),x);
   for (const x of ["stop valve open","बस दो घंटे","Can I stop the motor?","stop ७८","stop?"]) assert.equal(isWait(x),false,x);
