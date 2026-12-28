@@ -46,6 +46,8 @@ export function WorkerGuide({
   const issue = task?.validation.find(
     (r) => r.result === "fail" && r.stepId === step?.id,
   );
+  // Say what to do before listing what is missing.
+  const begun = !!step && !!task?.evidence.some((e) => e.stepId === step.id && !e.supersededBy);
   const done = Object.values(task?.stepStatus ?? {}).filter(
     (v) => v === "completed",
   ).length;
@@ -78,8 +80,9 @@ export function WorkerGuide({
               ? reply.text
               : task.correction && !task.correction.resolved
                 ? `Your ${reviewer} requested a correction. Check the feedback below.`
-                : issue?.reason ||
+                : (begun && issue?.reason) ||
                   instruction ||
+                  issue?.reason ||
                   "Check your evidence and complete this step.";
 
   // ---- Voice -------------------------------------------------------------
@@ -329,6 +332,13 @@ export function ReportSummary({
             </div>
           );
         })}
+        {task.calculations?.map((c) => (
+          <div className="rb-row" key={c.id}>
+            <small>{c.label}</small>
+            <strong>{c.value ?? "Not available"}</strong>
+            <small>Calculated from the readings above</small>
+          </div>
+        ))}
     </section>
   );
 }
