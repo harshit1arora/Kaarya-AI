@@ -353,7 +353,9 @@ body .voice-room .room-consent p {
   line-height: 1.45;
   text-align: center;
 }
+/* Messages take space from the portrait, never from the controls. */
 .room-entry {
+  flex-shrink: 0;
   grid-template-columns: minmax(0, 1fr);
   width: min(100%, 700px);
   display: grid;
@@ -497,6 +499,8 @@ body .voice-room .room-links button:is([aria-pressed="true"], :hover) {
 .room-settings select,
 .room-entry select {
   display: block;
+  height: auto;
+  min-height: 44px;
   background: var(--elevated);
   color: var(--fg);
   width: 100%;

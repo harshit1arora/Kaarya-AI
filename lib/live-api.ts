@@ -38,9 +38,55 @@ export interface LiveTask {
   validation: Array<{ ruleId: string; result: string; reason: string; stepId?: string }>;
 }
 
+export const SIGNED_OUT = "Your sign-in has expired.";
+
+/** Server answers in words a worker can act on. Codes stay on ApiError.detail. */
+function explain(status: number, detail: unknown): string {
+  if (status === 401) return SIGNED_OUT;
+  if (typeof detail === "string" && detail) return detail;
+  const known = detail as { code?: string; rules?: Array<{ result: string; reason: string }> } | null;
+  if (known?.code === "stale_task") return "This task was changed somewhere else. Check the latest version, then try again.";
+  const reasons = known?.rules?.filter(r => r.result === "fail").map(r => r.reason);
+  if (reasons?.length) return [...new Set(reasons)].join(". ");
+  if (status === 422) return "Some details were not accepted. Check them and try again.";
+  return "The server could not finish this. Please try again in a minute.";
+}
+
 export class ApiError extends Error {
   constructor(public status: number, public detail: unknown) {
-    super(typeof detail === "string" ? detail : JSON.stringify(detail));
+    super(explain(status, detail));
+  }
+}
+
+export const isStale = (e: unknown) =>
+  e instanceof ApiError && (e.detail as { code?: string } | null)?.code === "stale_task";
+
+/** The request may never have arrived, or only its reply was lost: a dropped line, or a server still waking up. */
+export function isInterrupted(e: unknown): boolean {
+  if (e instanceof ApiError) return [502, 503, 504].includes(e.status) && e.detail === null;
+  return e instanceof TypeError || (e instanceof Error && e.name === "TimeoutError");
+}
+
+const pause = (ms: number) => new Promise(done => setTimeout(done, ms));
+
+/** Safe for changes too: they carry an idempotency key, so the server applies a repeat only once. */
+export async function retryOnce<T>(run: () => Promise<T>): Promise<T> {
+  try { return await run(); }
+  catch (e) {
+    if (!isInterrupted(e) || !navigator.onLine) throw e;
+    await pause(1500);
+    return run();
+  }
+}
+
+/** A sleeping server can take a minute to start. Keep trying instead of failing on the first answer. */
+export async function whileWaking<T>(run: () => Promise<T>, limit = 90_000): Promise<T> {
+  for (const until = Date.now() + limit; ;) {
+    try { return await run(); }
+    catch (e) {
+      if (!isInterrupted(e) || !navigator.onLine || Date.now() > until) throw e;
+      await pause(4000);
+    }
   }
 }
 
@@ -56,7 +102,10 @@ function token(): Promise<string> {
 
 async function fetchToken(): Promise<string> {
   const response = await fetch("/api/backend-token", { cache: "no-store", signal: AbortSignal.timeout(30000), headers: { "x-workspace": workspaceId } });
-  if (!response.ok) throw new ApiError(response.status, "Your account cannot reach the backend yet");
+  if (!response.ok) {
+    const reply = await response.json().catch(() => null) as { error?: string } | null;
+    throw new ApiError(response.status, reply?.error ?? null);
+  }
   const data = await response.json() as { token: string };
   return data.token;
 }
@@ -66,8 +115,9 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   headers.set("Authorization", `Bearer ${await token()}`);
   const response = await fetch(`${API_URL}${path}`, { ...init, headers, cache: "no-store", signal: init.signal ?? AbortSignal.timeout(60000) });
   if (!response.ok) {
-    let detail: unknown = response.statusText;
-    try { detail = (await response.json()).detail; } catch { /* non-JSON provider error */ }
+    // No JSON means a gateway answered for a server that is not up.
+    let detail: unknown = null;
+    try { detail = (await response.json()).detail ?? null; } catch { /* handled by explain() */ }
     throw new ApiError(response.status, detail);
   }
   return response.json() as Promise<T>;
@@ -95,18 +145,32 @@ export async function upload(task: LiveTask, stepId: string, type: string, label
   });
 }
 
-export async function executeQueued(task: LiveTask, command: QueuedCommand): Promise<LiveTask> {
+/** Add a file. A change made elsewhere does not make it wrong while its step is still open, so it goes on the latest version. */
+export async function attachFile(task: LiveTask, u: NonNullable<QueuedCommand["upload"]>, id: string): Promise<LiveTask> {
+  const send = (on: LiveTask) => retryOnce(() => upload(on, u.stepId, u.type, u.label, u.file, u.name, id, u.supersedes));
+  try { return await send(task); }
+  catch (e) {
+    if (!isStale(e)) throw e;
+    const latest = await request<LiveTask>(`/api/v1/tasks/${task.id}`);
+    if (latest.currentStepId !== u.stepId || latest.evidence.some(x => x.id === u.supersedes && x.supersededBy)) throw e;
+    return send(latest);
+  }
+}
+
+export async function sendVoice(task: LiveTask, v: NonNullable<QueuedCommand["voice"]>, id: string,
+                                saved?: (task: LiveTask) => void): Promise<LiveTask> {
+  const withAudio = await attachFile(task, { stepId: v.stepId, type: "audio", label: "Spoken note", file: v.file, name: v.name }, `${id}-upload`);
+  saved?.(withAudio);
+  const evidenceId = withAudio.evidence.filter(e => e.type === "audio").at(-1)?.id;
+  return retryOnce(() => mutate(withAudio, "/turns", { evidenceId, lang: v.lang, character: v.character }, `${id}-turn`));
+}
+
+export async function executeQueued(task: LiveTask, command: QueuedCommand, saved?: (task: LiveTask) => void): Promise<LiveTask> {
   if (command.voice) {
-    const v = command.voice;
-    const withAudio = await upload(task, v.stepId, "audio", "Spoken note", v.file, v.name, `${command.id}-upload`);
-    const evidenceId = withAudio.evidence[withAudio.evidence.length - 1]?.id;
-    return mutate(withAudio, "/turns", { evidenceId, lang: v.lang, character: v.character }, `${command.id}-turn`);
+    return sendVoice(task, command.voice, command.id, saved);
   }
-  if (command.upload) {
-    const u = command.upload;
-    return upload(task, u.stepId, u.type, u.label, u.file, u.name, command.id, u.supersedes);
-  }
-  return mutate(task, command.path, command.body, command.id);
+  if (command.upload) return attachFile(task, command.upload, command.id);
+  return retryOnce(() => mutate(task, command.path, command.body, command.id));
 }
 
 export async function download(path: string, filename: string): Promise<void> {

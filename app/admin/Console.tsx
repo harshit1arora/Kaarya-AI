@@ -26,6 +26,9 @@ import {
   download,
   mutate,
   configured,
+  retryOnce,
+  whileWaking,
+  SIGNED_OUT,
   type LiveTask,
   type LivePack,
 } from "@/lib/live-api";
@@ -132,6 +135,8 @@ export default function Console() {
   const mounted = useRef(false);
   const [revision, setRevision] = useState<{ id: string; version: number }>();
   const [updatesPaused, setUpdatesPaused] = useState(false);
+  // Two taps can land before the screen shows it is busy.
+  const inFlight = useRef(false);
   const stale = !!(
     detail &&
     revision?.id === detail.id &&
@@ -170,7 +175,8 @@ export default function Console() {
     window.scrollTo(0, 0);
   }
   async function run(fn: () => Promise<void>) {
-    if (busy) return;
+    if (inFlight.current) return;
+    inFlight.current = true;
     wait(true);
     fail("");
     notify("");
@@ -186,6 +192,7 @@ export default function Console() {
             : "Please try again.",
       );
     } finally {
+      inFlight.current = false;
       wait(false);
     }
   }
@@ -214,7 +221,7 @@ export default function Console() {
   useEffect(() => {
     if (!mounted.current) {
       mounted.current = true;
-      void run(refresh);
+      void run(() => whileWaking(refresh));
     }
   }, []);
   useEffect(() => {
@@ -517,6 +524,20 @@ export default function Console() {
           {error && (
             <p className="ad-error" role="alert">
               {error}
+              {error === SIGNED_OUT && (
+                <>
+                  {" "}
+                  <a
+                    href="/login?mode=admin"
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ textDecoration: "underline" }}
+                  >
+                    Sign in
+                  </a>{" "}
+                  in a new tab, then try again here.
+                </>
+              )}
             </p>
           )}
           {notice && (
@@ -653,7 +674,7 @@ export default function Console() {
               busy={busy}
               save={(body) =>
                 run(async () => {
-                  await post("/api/v1/tasks", body);
+                  await retryOnce(() => post("/api/v1/tasks", body));
                   await refresh();
                   go("Assignments");
                   notify("Task assigned");
@@ -673,7 +694,10 @@ export default function Console() {
               downloadFile={(path, file) => run(() => download(path, file))}
               decide={(body) =>
                 run(async () => {
-                  const updated = await mutate(detail, "/review", body);
+                  const id = crypto.randomUUID();
+                  const updated = await retryOnce(() =>
+                    mutate(detail, "/review", body, id),
+                  );
                   setDetail(updated as Task);
                   await refresh();
                   notify(
