@@ -11,6 +11,7 @@ export function proxy(request: NextRequest) {
       ? NextResponse.redirect(new URL("/app", request.url))
       : NextResponse.next();
   }
+  if (worker?.teamAccess) return NextResponse.redirect(new URL("/admin", request.url));
   if (path === "/app/live" || path.startsWith("/app/live/") ||
       path === "/app/settings" || path === "/app/profile" || path.startsWith("/app/profile/")) return NextResponse.next();
   const destination = request.nextUrl.clone();

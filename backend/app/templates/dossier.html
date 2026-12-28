@@ -15,7 +15,8 @@
   </style>
 </head>
 <body>
-  <h1>KAARYA AI · Expert dossier</h1>
+  {% set manager = dossier.task.managerName %}
+  <h1>KAARYA AI · {{ 'Task report' if manager else 'Expert dossier' }}</h1>
   <p class="muted">{{ status }} · Generated {{ dossier.generatedAt|when }} · Audit head {{ dossier.auditHead }}</p>
   <div class="card">
     <strong>{{ dossier.task.title }}</strong><br>
@@ -27,7 +28,7 @@
   <table><thead><tr><th>Field</th><th>Value</th><th>State</th><th>Evidence ID</th></tr></thead><tbody>
     {% for id, field in dossier.task.fields.items() %}
     <tr><td>{{ label('fields', id) }}</td><td>{{ field|value }}</td>
-      <td>{{ field.state }}</td><td>{{ field.evidenceId or 'None' }}</td></tr>
+      <td>{{ field.state }}</td><td>{{ field.evidenceId or 'Derived / none' }}</td></tr>
     {% endfor %}
   </tbody></table>
   <h2>Evidence register</h2>
@@ -42,11 +43,13 @@
   <p><strong>{{ rule.result|upper }} · {{ rule.ruleId }}</strong> — {{ rule.reason }}</p>
   {% endfor %}
   {% for e in dossier.task.escalations %}<p><strong>Escalation:</strong> {{ e.workerRequest }} · {{ e.status }}</p>{% endfor %}
-  <h2>Expert review</h2>
+  <h2>{{ 'Manager review' if manager else 'Expert review' }}</h2>
+  {% if manager %}<p>Approval covers the task record only. Professional questions require separate assessment.</p>{% endif %}
   {% if dossier.task.reviewer.signedAt %}
-    <p>{{ dossier.task.reviewer.name }} · {{ dossier.task.reviewer.qualification }} · {{ dossier.task.reviewer.signedAt|when }}</p>
-    <p>{{ dossier.task.reviewer.conclusion }}</p>
-    <p class="muted">{{ dossier.task.reviewer.remarks }}</p>
+    <p>{{ [dossier.task.reviewer.name, dossier.task.reviewer.qualification, dossier.task.reviewer.signedAt|when]|select|join(' · ') }}</p>
+    {% if dossier.task.reviewer.conclusion %}<p>{{ dossier.task.reviewer.conclusion }}</p>{% endif %}
+    {% if dossier.task.reviewer.remarks %}<p class="muted">{{ dossier.task.reviewer.remarks }}</p>{% endif %}
+  {% elif manager %}<p>Awaiting {{ manager }}.</p>
   {% else %}<p>Awaiting a qualified reviewer. No professional conclusion has been made by the copilot.</p>{% endif %}
 </body>
 </html>
