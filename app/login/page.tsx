@@ -103,12 +103,12 @@ export default async function Login(props: {
               <ArrowRight size={18} />
             </button>
           </form>
-          <form action="/api/account" method="post" className="ka-guest">
+          {process.env.KARYA_DEMO_MODE !== "false" && <form action="/api/account" method="post" className="ka-guest">
             <input type="hidden" name="mode" value="guest" />
             <button>
               Try it now as a guest <ArrowRight size={16} />
             </button>
-          </form>
+          </form>}
         </section>
       </div>
     </main>

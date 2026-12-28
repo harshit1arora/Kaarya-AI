@@ -45,8 +45,14 @@ export function configured(): boolean {
   return !!API_URL;
 }
 
-async function token(): Promise<string> {
-  const response = await fetch("/api/backend-token", { cache: "no-store", headers: { "x-workspace": workspaceId } });
+// Share only an in-flight request. Never retain a bearer token across logout.
+let pendingToken: Promise<string> | undefined;
+function token(): Promise<string> {
+  return pendingToken ??= fetchToken().finally(() => { pendingToken = undefined; });
+}
+
+async function fetchToken(): Promise<string> {
+  const response = await fetch("/api/backend-token", { cache: "no-store", signal: AbortSignal.timeout(15000), headers: { "x-workspace": workspaceId } });
   if (!response.ok) throw new ApiError(response.status, "Your account cannot reach the backend yet");
   const data = await response.json() as { token: string };
   return data.token;
@@ -55,7 +61,7 @@ async function token(): Promise<string> {
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${await token()}`);
-  const response = await fetch(`${API_URL}${path}`, { ...init, headers, cache: "no-store" });
+  const response = await fetch(`${API_URL}${path}`, { ...init, headers, cache: "no-store", signal: init.signal ?? (!init.method || init.method === "GET" ? AbortSignal.timeout(60000) : undefined) });
   if (!response.ok) {
     let detail: unknown = response.statusText;
     try { detail = (await response.json()).detail; } catch { /* non-JSON provider error */ }

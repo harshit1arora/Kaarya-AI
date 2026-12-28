@@ -205,8 +205,8 @@ export function compilePack(raw: unknown): Pack {
 const registered=registry.map(compilePack);
 const practices=new Map(Object.values(practiceByRole).map(spec=>[spec.id,compilePack(spec)]));
 export const organizerPacks = [...registered,...practices.values()];
-export function practiceFor(role:string){
- return registered.find(pack=>!pack.synthetic) ?? practices.get(practiceByRole[professionOf(role)].id)!;
+export function practiceFor(role:string, guest = false){
+ return (guest ? undefined : registered.find(pack=>!pack.synthetic)) ?? practices.get(practiceByRole[professionOf(role)].id)!;
 }
 if (new Set(organizerPacks.map((p) => p.id)).size !== organizerPacks.length)
   throw Error("Duplicate organizer pack version");
