@@ -9,9 +9,9 @@ export async function startSession(
   verifiedEmail?: string,
   guest = false,
   contact?: string,
-  teamUntil?: number,
+  teamAdmin = false,
 ) {
-  const expires = Math.min(Date.now() + lifetime * 1000, teamUntil ?? Infinity);
+  const expires = Date.now() + lifetime * 1000;
   const payload = Buffer.from(
     JSON.stringify({
       id,
@@ -20,7 +20,7 @@ export async function startSession(
       guest,
       contact,
       expires,
-      teamAccess: teamUntil ? sign("team/" + process.env.KAARYA_TEMP_ADMIN) : undefined,
+      teamAccess: teamAdmin ? sign("admin/" + process.env.KAARYA_ADMIN_VERIFIER) : undefined,
     }),
   ).toString("base64url");
   (await cookies()).set("worker_space", id, {

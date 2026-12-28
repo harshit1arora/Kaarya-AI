@@ -33,7 +33,7 @@ export function verifySession(token?: string): Session | null {
   const account: Session = JSON.parse(
     Buffer.from(payload, "base64url").toString(),
   );
-  if (account.teamAccess && (!process.env.KAARYA_TEMP_ADMIN ||
-      account.teamAccess !== sign("team/" + process.env.KAARYA_TEMP_ADMIN))) return null;
+  if (account.teamAccess && (!process.env.KAARYA_ADMIN_VERIFIER ||
+      account.teamAccess !== sign("admin/" + process.env.KAARYA_ADMIN_VERIFIER))) return null;
   return account.expires > Date.now() ? account : null;
 }

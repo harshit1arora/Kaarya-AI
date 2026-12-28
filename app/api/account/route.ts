@@ -61,16 +61,18 @@ export async function POST(req: Request) {
   const path = "accounts/" + id + ".json";
   let error = "";
   try {
-    // Reserved login is independent of self-service accounts and disabled by default.
-    if (email === "team-admin@kaarya.test") {
-      const [until, salt, verifier] = (process.env.KAARYA_TEMP_ADMIN || "").split(":");
-      const expires = Number(until) * 1000;
-      if (signup || data.get("mode") !== "admin" || !Number.isSafeInteger(expires) ||
-          expires <= Date.now() || !salt || !/^[0-9a-f]{128}$/.test(verifier || ""))
+    // Keep the manager identity stable across credential rotations. Never use
+    // a self-registered account or a client-provided role to grant admin access.
+    if (email === "team-admin@kaarya.test") return redirect(prefix + "credentials");
+    const admin = process.env.KAARYA_ADMIN_VERIFIER;
+    if (email === "admin@kaarya.test" && (admin || process.env.NODE_ENV === "production")) {
+      const [salt, verifier, extra] = (admin || "").split(":");
+      if (signup || data.get("mode") !== "admin" || extra !== undefined ||
+          !/^[0-9a-f]{32}$/.test(salt) || !/^[0-9a-f]{128}$/.test(verifier || ""))
         return redirect(prefix + "credentials");
       const actual = (await derive(password, salt, 64)) as Buffer;
       if (!timingSafeEqual(actual, Buffer.from(verifier, "hex"))) return redirect(prefix + "credentials");
-      await startSession(sign("team-admin-id"), "Team Manager", undefined, false, email, expires);
+      await startSession(sign("team-admin-id"), "Team Manager", undefined, false, email, true);
       return redirect("/admin");
     }
     const result = await get(path, { access: "private", useCache: false });
