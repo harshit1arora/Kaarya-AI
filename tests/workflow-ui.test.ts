@@ -21,7 +21,10 @@ test("automatic and ambiguous attachment types respect the step", () => {
   ]);
   assert.deepEqual(choices("audio"), []);
   assert.ok(fileIssue("photo", { size: 100, type: "application/pdf" }));
-  assert.ok(fileIssue("form", { size: 100, type: "image/webp" }));
+  for (const kind of ["form", "document"] as const) {
+    assert.equal(fileIssue(kind, { size: 100, type: "image/webp" }), undefined);
+    assert.ok(fileIssue(kind, { size: 100, type: "text/plain" }));
+  }
   assert.ok(fileIssue("form", { size: 0, type: "image/jpeg" }));
   assert.ok(fileIssue("photo", { size: 16777217, type: "image/png" }));
   assert.equal(

@@ -3,8 +3,8 @@ import type { LivePack, LiveTask } from "./live-api";
 export type FileKind = "photo" | "document" | "form";
 export const accepts: Record<FileKind, string> = {
   photo: "image/jpeg,image/png,image/webp",
-  document: "image/jpeg,image/png,application/pdf",
-  form: "image/jpeg,image/png,application/pdf",
+  document: "image/jpeg,image/png,image/webp,application/pdf",
+  form: "image/jpeg,image/png,image/webp,application/pdf",
 };
 
 export function evidenceKinds(step?: LivePack["steps"][number]): FileKind[] {
@@ -20,7 +20,7 @@ export function fileIssue(kind: FileKind, file: Pick<File, "size" | "type">) {
   if (!accepts[kind].split(",").includes(file.type))
     return kind === "photo"
       ? "Choose a JPG, PNG or WebP photo."
-      : "Choose a JPG, PNG or PDF for this " + kind + ".";
+      : "Choose a JPG, PNG, WebP or PDF for this " + kind + ".";
 }
 
 type Row = Pick<
