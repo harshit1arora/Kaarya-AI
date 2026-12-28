@@ -130,6 +130,13 @@ export default function Console() {
     [error, fail] = useState(""),
     [notice, notify] = useState("");
   const mounted = useRef(false);
+  const [revision, setRevision] = useState<{ id: string; version: number }>();
+  const [updatesPaused, setUpdatesPaused] = useState(false);
+  const stale = !!(
+    detail &&
+    revision?.id === detail.id &&
+    revision.version > detail.version
+  );
   const admin = me?.role === "admin";
   const workers = people.filter((u) => u.role === "worker");
   const pending = tasks.filter((t) => t.state === "Expert Review"),
@@ -170,7 +177,14 @@ export default function Console() {
     try {
       await fn();
     } catch (e) {
-      fail(e instanceof Error ? e.message : "Please try again.");
+      fail(
+        e instanceof Error &&
+          (e.name === "TimeoutError" || e instanceof TypeError)
+          ? "Connection interrupted. Refresh the console to check what was saved."
+          : e instanceof Error
+            ? e.message
+            : "Please try again.",
+      );
     } finally {
       wait(false);
     }
@@ -204,14 +218,24 @@ export default function Console() {
     }
   }, []);
   useEffect(() => {
-    if (!me || busy || !sections.includes(view)) return;
+    if (!me || busy || (!sections.includes(view) && view !== "Task details"))
+      return;
     let active = true;
+    let polling = false;
     const poll = async () => {
-      if (document.hidden) return;
+      if (document.hidden || polling) return;
+      polling = true;
       try {
         const revisions = await request<{ id: string; version: number }[]>(
           "/api/v1/tasks/versions",
         );
+        if (!active) return;
+        setUpdatesPaused(false);
+        if (view === "Task details" && detail) {
+          const latest = revisions.find((r) => r.id === detail.id);
+          if (latest && latest.version > detail.version) setRevision(latest);
+          return;
+        }
         if (
           revisions.length !== tasks.length ||
           revisions.some(
@@ -222,17 +246,31 @@ export default function Console() {
           if (active) setTasks(rows);
         }
       } catch {
-        if (active) fail("Live updates paused. Refresh to reconnect.");
+        if (active) setUpdatesPaused(true);
+      } finally {
+        polling = false;
       }
     };
     const timer = setInterval(poll, 15000);
     window.addEventListener("focus", poll);
+    document.addEventListener("visibilitychange", poll);
+    window.addEventListener("online", poll);
     return () => {
       active = false;
       clearInterval(timer);
       window.removeEventListener("focus", poll);
+      document.removeEventListener("visibilitychange", poll);
+      window.removeEventListener("online", poll);
     };
-  }, [me, busy, view, tasks]);
+  }, [me, busy, view, tasks, detail]);
+  async function loadLatest() {
+    if (!detail) return;
+    const next = await request<Task>("/api/v1/tasks/" + detail.id);
+    setDetail(next);
+    setTasks((current) => current.map((t) => (t.id === next.id ? next : t)));
+    setUpdatesPaused(false);
+    notify("Latest report loaded. Check the evidence before deciding.");
+  }
   function open(t: Task) {
     void run(async () => {
       const [row, spec] = await Promise.all([
@@ -425,11 +463,9 @@ export default function Console() {
               onClick={() =>
                 run(async () => {
                   await refresh();
-                  if (view === "Task details" && detail)
-                    setDetail(
-                      await request<Task>("/api/v1/tasks/" + detail.id),
-                    );
-                  notify("Up to date");
+                  setUpdatesPaused(false);
+                  if (view === "Task details" && detail) await loadLatest();
+                  else notify("Up to date");
                 })
               }
             >
@@ -461,6 +497,23 @@ export default function Console() {
             )}
           </div>
           {busy && <small role="status">Updating…</small>}
+          {updatesPaused && (
+            <p role="status" className="ad-error">
+              Live updates paused. Refresh to reconnect.
+            </p>
+          )}
+          {view === "Task details" && stale && (
+            <div role="status" className="ad-revision">
+              <strong>This report has changed.</strong>
+              <button
+                className="ad-primary"
+                disabled={busy}
+                onClick={() => run(loadLatest)}
+              >
+                View latest report
+              </button>
+            </div>
+          )}
           {error && (
             <p className="ad-error" role="alert">
               {error}
@@ -614,6 +667,7 @@ export default function Console() {
               t={detail}
               p={pack}
               canDecide={detail.reviewerId === me.id}
+              stale={stale}
               managerName={detail.managerName || nameOf(detail.reviewerId)}
               busy={busy}
               downloadFile={(path, file) => run(() => download(path, file))}
@@ -829,6 +883,7 @@ function Details({
   t,
   p,
   canDecide,
+  stale,
   managerName,
   busy,
   decide,
@@ -838,6 +893,7 @@ function Details({
   p: LivePack;
   busy: boolean;
   canDecide: boolean;
+  stale: boolean;
   managerName?: string;
   decide: SaveProps["save"];
   downloadFile: (path: string, file: string) => void;
@@ -980,57 +1036,63 @@ function Details({
       {canDecide && t.state === "Expert Review" && (
         <section className="ad-card">
           <h2>Review decision</h2>
-          <p>Check the sources before recording your decision.</p>
-          <div className="ad-line">
-            <button className="ad-secondary" onClick={() => select("return")}>
-              Request changes
-            </button>
-            <button className="ad-primary" onClick={() => select("sign_off")}>
-              <CheckCircle2 size={18} />
-              Approve report
-            </button>
-          </div>
-          {decision && (
-            <form
-              className="ad-form"
-              key={decision}
-              onSubmit={(e) => {
-                e.preventDefault();
-                void decide({
-                  ...Object.fromEntries(new FormData(e.currentTarget)),
-                  decision,
-                });
-              }}
-            >
-              {decision === "return" ? (
+          <fieldset disabled={stale || busy}>
+            {stale && (
+              <p role="status">Load the latest report above before deciding.</p>
+            )}
+            <p>Check the sources before recording your decision.</p>
+            <div className="ad-line">
+              <button className="ad-secondary" onClick={() => select("return")}>
+                Request changes
+              </button>
+              <button className="ad-primary" onClick={() => select("sign_off")}>
+                <CheckCircle2 size={18} />
+                Approve report
+              </button>
+            </div>
+            {decision && (
+              <form
+                className="ad-form"
+                key={decision}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (stale || busy) return;
+                  void decide({
+                    ...Object.fromEntries(new FormData(e.currentTarget)),
+                    decision,
+                  });
+                }}
+              >
+                {decision === "return" ? (
+                  <label>
+                    Step to correct
+                    <select name="stepId">
+                      {p.steps.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.title}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <p>
+                    Approve the record only. Any open professional questions
+                    remain unresolved.
+                  </p>
+                )}
                 <label>
-                  Step to correct
-                  <select name="stepId">
-                    {p.steps.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.title}
-                      </option>
-                    ))}
-                  </select>
+                  Feedback to worker
+                  <textarea required name="remarks" />
                 </label>
-              ) : (
-                <p>
-                  Approve the record only. Any open professional questions
-                  remain unresolved.
-                </p>
-              )}
-              <label>
-                Feedback to worker
-                <textarea required name="remarks" />
-              </label>
-              <button type="button" onClick={() => select("")}>
-                Cancel
-              </button>
-              <button disabled={busy} className="ad-primary">
-                {decision === "return" ? "Send feedback" : "Confirm approval"}
-              </button>
-            </form>
-          )}
+                <button type="button" onClick={() => select("")}>
+                  Cancel
+                </button>
+                <button disabled={busy} className="ad-primary">
+                  {decision === "return" ? "Send feedback" : "Confirm approval"}
+                </button>
+              </form>
+            )}
+          </fieldset>
         </section>
       )}
       <details className="ad-card">

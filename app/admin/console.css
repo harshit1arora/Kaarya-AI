@@ -638,3 +638,18 @@
     width: 100%;
   }
 }
+
+.ad-revision {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-left: 4px solid #ffe600;
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
