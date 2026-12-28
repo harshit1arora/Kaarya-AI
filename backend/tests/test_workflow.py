@@ -530,3 +530,43 @@ def test_manager_direct_approval_scope(client):
     html = render_html(dossier, "Reviewed")
     assert "Manager review" in html and "Approval covers the task record only" in html
     assert "Expert" not in html and "None" not in html and "Record checked" in html
+
+
+def test_checklist_calculations_reach_the_report(client):
+    from app.models import Candidate, Task
+    from app.pdf import _reportlab_fallback, render_html
+    from app.service import dossier_content
+    api, acting = client
+    pack = dict(
+        id="count", version="1", title="Count", steps=[dict(id="s", order=1, title="Count", fieldIds=["seen", "listed"])],
+        fields=[dict(id=f, label=f, type="number", stepId="s", required=True) for f in ("seen", "listed")],
+        calculations=[dict(id="gap", label="Count minus record", expression="seen - listed", inputs=["seen", "listed"]),
+                      dict(id="ratio", label="Ratio", expression="seen / (listed - listed)", inputs=["seen", "listed"])])
+    assert api.post("/api/v1/packs", json=pack).status_code == 201
+    record = api.post("/api/v1/tasks", json=dict(code="CALC", title="Count", packId="count", packVersion="1",
+                                                 assigneeId="worker")).json()
+    acting["id"] = "worker"
+    path = "/api/v1/tasks/" + record["id"]
+    # A phone photo of a paper record counts as a document.
+    record = command(api, path + "/evidence", record["version"], files={"file": ("slip.png", photo(), "image/png")},
+                     data={"step_id": "s", "type": "document", "label": "Slip"}).json()
+    proof = record["evidence"][0]["id"]
+    # Nothing is calculated from missing or unconfirmed readings.
+    assert [c["value"] for c in record["calculations"]] == [None, None]
+    def add(field, value, status):
+        with api.app.state.test_session_factory() as db:
+            db.add(Candidate(id="C-" + field, task_id=record["id"], field_id=field, value=value, status=status,
+                             evidence_id=proof, source_kind="measured"))
+            db.commit()
+    add("seen", 22, "confirmed")
+    add("listed", 24, "proposed")
+    assert api.get(path).json()["calculations"][0]["value"] is None
+    with api.app.state.test_session_factory() as db:
+        db.get(Candidate, "C-listed").status = "confirmed"
+        db.commit()
+    assert [c["value"] for c in api.get(path).json()["calculations"]] == [-2, None]
+    with api.app.state.test_session_factory() as db:
+        dossier = dossier_content(db, db.get(Task, record["id"]))
+    html = render_html(dossier, "In Progress")
+    assert "Count minus record" in html and ">-2<" in html and "Not available" in html
+    assert _reportlab_fallback(dossier, "In Progress").startswith(b"%PDF")

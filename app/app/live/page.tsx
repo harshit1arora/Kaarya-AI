@@ -4,6 +4,7 @@ import { accepts, byNextAction, evidenceKinds, fileIssue, needsCorrection, stepB
 import { RoomInput } from "@/components/VoiceRoom";
 import { Workspace,SpaceHeader } from "@/components/Workspace";
 import { roleTasks } from "@/lib/role-tasks";
+import { evidenceType } from "@/lib/evidence-type";
 import { WorkerGuide, WorkProfile, ReportSummary } from "@/components/WorkerGuide";
 import { useContext, useCallback, useEffect, useRef, useState } from "react";
 import { enqueueCommand, queuedCommands, removeQueuedCommand, replaceQueuedCommand, type QueuedCommand } from "@/lib/idb";
@@ -375,19 +376,20 @@ export default function LiveWorkspace() {
     finally { setBusy(false); }
   }
   const required = evidenceKinds(currentStep);
-  const fileKind = kind || (required.length === 1 ? required[0] : "");
+  const fileKind = kind;
+  // Let the checklist choose the next missing source unless the worker overrides it.
   const accept = fileKind ? accepts[fileKind] : "image/png,image/jpeg,image/webp,application/pdf";
   const kindPicker = required.length > 0 && (
     <select className="select select-sm" aria-label="Evidence type" value={fileKind}
       disabled={busy || switching || recording} onChange={e=>setKind(e.target.value as FileKind)}>
-      {!fileKind && <option value="">Choose evidence type</option>}
+      <option value="">Automatic · Follow checklist</option>
       {(["photo","document","form"] as const).map(k =>
         <option key={k} value={k}>{k === "photo" ? "Photo" : k === "form" ? "Form" : "Document"}{required.includes(k) ? " · Required" : ""}</option>)}
     </select>
   );
   function attach(file: File) {
-    if (!fileKind && required.length > 1) { setError("Choose the evidence type before attaching your file."); return; }
-    void capture(file, fileKind || (file.type === "application/pdf" ? "document" : "photo"));
+    const category = fileKind || evidenceType(file.type, currentStep, task?.evidence ?? []);
+    void capture(file, category);
   }
   const blocker = task && stepBlocker(task, taskPending, hasDraft);
   const statusText = switching ? "Opening assignment…" : busy ? "Updating your task…" :
@@ -425,7 +427,7 @@ export default function LiveWorkspace() {
       <RoomInput value={note} onText={setNote} send={()=>void recordNote()} disabled={busy||switching||recording}
         listening={recording} toggle={()=>void toggleRecording()} micDisabled={busy||switching}
         placeholder="Speak or type an observation" micLabel={recording?"Stop recording":"Record voice"} sendLabel="Record note"
-        file={required.length > 1 && !fileKind ? undefined : {label:fileKind ? "Attach "+fileKind : "Photo or document",accept,upload:attach}}/>
+        file={{label:fileKind ? "Attach "+fileKind : "Photo or document",accept,upload:attach}}/>
     </>
   }:undefined;
   return (
@@ -553,7 +555,7 @@ export default function LiveWorkspace() {
                 {audioSelect}
                 <div className="flex flex-wrap gap-2"><button className={`btn ${recording ? "btn-error" : ""}`} onClick={() => void toggleRecording()} disabled={busy}>
                   {recording ? "Stop recording" : "Record voice"}</button>
-                  {kindPicker}<label className="text-sm">{fileKind ? "Attach "+fileKind : "Photo or document"}<input className="file-input mt-1 w-full" type="file" accept={accept} disabled={recording || (!!required.length && !fileKind)}
+                  {kindPicker}<label className="text-sm">{fileKind ? "Attach "+fileKind : "Photo or document"}<input className="file-input mt-1 w-full" type="file" accept={accept} disabled={recording}
                     onChange={(event) => { const file = event.target.files?.[0]; if (file) attach(file); event.target.value = ""; }} /></label></div>
 
               </div></div>}
@@ -566,10 +568,10 @@ export default function LiveWorkspace() {
                   <small>{pack.steps.find(step=>step.id===item.stepId)?.title||item.stepId} · {item.id.slice(-6)}</small>
                   {item.supersededBy&&<p>Replaced by a newer source</p>}
                   {item.transcript && <p>{item.transcript}</p>}
-                  {item.dataUrl && item.type === "photo" && <img src={item.dataUrl} alt={item.label} className="mt-2 max-h-48 rounded object-contain" />}
+                  {item.dataUrl && item.mime?.startsWith("image/") && <img src={item.dataUrl} alt={item.label} className="mt-2 max-h-48 rounded object-contain" />}
                   {item.dataUrl && item.type === "audio" && <audio className="mt-2 w-full" controls src={item.dataUrl} />}
-                  {["photo","audio","document"].includes(item.type) && <button className="btn btn-xs mt-2" onClick={() => void download(`/api/v1/tasks/${task.id}/evidence/${item.id}/file`, item.label).catch((e) => setError(message(e)))}>
-                    {item.type === "document" ? "Open document" : "Download original " + item.type}
+                  {["photo","audio","document","form"].includes(item.type) && <button className="btn btn-xs mt-2" onClick={() => void download(`/api/v1/tasks/${task.id}/evidence/${item.id}/file`, item.label).catch((e) => setError(message(e)))}>
+                    {["document","form"].includes(item.type) ? "Open document" : "Download original " + item.type}
                   </button>}
                   {editable && !showReport && !item.supersededBy && Object.hasOwn(accepts, item.type) && item.stepId === task.currentStepId &&
                     <label className="mt-2 block text-xs">{item.type === "photo" ? "Retake photo" : "Replace "+item.type}<input className="file-input file-input-sm mt-1 w-full" type="file" disabled={recording} accept={accepts[item.type as FileKind]}
@@ -589,6 +591,12 @@ export default function LiveWorkspace() {
                         onChange={e=>setFieldEntry({...fieldEntry,[field.id]:e.target.value})}>
                         <option value="">Unknown · choose an answer</option>
                         <option value="true">Yes</option><option value="false">No</option>
+                      </select> :
+                      field.enumOptions?.length ?
+                      <select aria-label={field.label} className="select select-sm" value={fieldEntry[field.id] || ""}
+                        onChange={e=>setFieldEntry({...fieldEntry,[field.id]:e.target.value})}>
+                        <option value="">Choose an answer</option>
+                        {field.enumOptions.map(option=><option key={option}>{option}</option>)}
                       </select> :
                       <input aria-label={field.label} className="input input-sm" placeholder="Value from evidence" value={fieldEntry[field.id] || ""}
                         onChange={(e) => setFieldEntry({ ...fieldEntry, [field.id]: e.target.value })} />}

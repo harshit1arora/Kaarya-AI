@@ -176,8 +176,8 @@ async def upload_evidence(task_id: str, step_id: str = Form(...), type: str = Fo
     mime = (file.content_type or "application/octet-stream").split(";")[0].strip().lower()
     allowed = {"photo": ("image/jpeg", "image/png", "image/webp"),
                "audio": ("audio/webm", "audio/wav", "audio/mpeg", "audio/mp4"),
-               "document": ("application/pdf", "image/jpeg", "image/png"),
-               "form": ("application/pdf", "image/jpeg", "image/png")}
+               "document": ("application/pdf", "image/jpeg", "image/png", "image/webp"),
+               "form": ("application/pdf", "image/jpeg", "image/png", "image/webp")}
     if mime not in allowed[type]:
         raise HTTPException(415, "Unsupported media type")
     key, version = _headers(idempotency_key, if_match)

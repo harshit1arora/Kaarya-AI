@@ -976,14 +976,14 @@ function Details({
                   <small>
                     {e.label} · {e.quality} {e.supersededBy ? "· Replaced" : ""}
                   </small>
-                  {e.type === "photo" && e.dataUrl && (
+                  {e.mime?.startsWith("image/") && e.dataUrl && (
                     <img src={e.dataUrl} alt={e.label} />
                   )}
                   {e.type === "audio" && e.dataUrl && (
                     <audio controls src={e.dataUrl} />
                   )}
                   {e.transcript && <p>{e.transcript}</p>}
-                  {["audio", "photo", "document"].includes(e.type) && (
+                  {["audio", "photo", "document", "form"].includes(e.type) && (
                     <button
                       onClick={() =>
                         downloadFile(
@@ -999,6 +999,18 @@ function Details({
               ))}
           </article>
         ))}
+        {!!t.calculations?.length && (
+          <article className="ad-step">
+            <h3>Calculations</h3>
+            {t.calculations.map((c) => (
+              <div key={c.id} className="ad-fact">
+                <b>{c.label}</b>
+                <span>{c.value ?? "Not available"}</span>
+                <small>Calculated from the readings above</small>
+              </div>
+            ))}
+          </article>
+        )}
         {t.validation
           .filter((r) => r.result !== "pass")
           .map((r) => (
@@ -1010,7 +1022,8 @@ function Details({
           .filter((c) => !c.resolved)
           .map((c) => (
             <p className="ad-note" key={c.id}>
-              Unresolved conflict · {c.fieldId} ·{" "}
+              Unresolved conflict ·{" "}
+              {p.fields.find((f) => f.id === c.fieldId)?.label ?? c.fieldId} ·{" "}
               {c.values.map((v) => String(v.value)).join(" / ")}
             </p>
           ))}

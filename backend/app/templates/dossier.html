@@ -30,6 +30,7 @@
     <tr><td>{{ label('fields', id) }}</td><td>{{ field|value }}</td>
       <td>{{ field.state }}</td><td>{{ field.evidenceId or 'Derived / none' }}</td></tr>
     {% endfor %}
+    {% for c in dossier.task.calculations %}<tr><td>{{ c.label }}</td><td>{{ 'Not available' if c.value is none else c.value }}</td><td>calculated</td><td>Derived / none</td></tr>{% endfor %}
   </tbody></table>
   <h2>Evidence register</h2>
   <table><thead><tr><th>ID</th><th>Type</th><th>Step</th><th>Quality</th><th>SHA-256</th></tr></thead><tbody>
