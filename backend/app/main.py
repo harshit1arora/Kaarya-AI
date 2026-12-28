@@ -271,7 +271,7 @@ def process_evidence(task_id: str, evidence_id: str, idempotency_key: str | None
         for field in pack.fields:
             if field.stepId != evidence.step_id or field.sourceKind == "calculated":
                 continue
-            value = result["result"].get(field.id)
+            value = processing.vision_value(field, result["result"].get(field.id))
             if value is None:
                 continue
             annotation = (result.get("annotations") or {}).get(field.id) or {}

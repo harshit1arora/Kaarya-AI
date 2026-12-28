@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from app.processing import extract_fields
+from app.processing import extract_fields, vision_value
 from app.schemas import TaskPackSpec
 
 PACK = TaskPackSpec.model_validate(json.loads((Path(__file__).parents[1] / "packs/synthetic-meter.json").read_text(encoding="utf-8")))
@@ -117,3 +117,70 @@ def test_unrecognised_tail_of_a_number_is_not_dropped():
 def test_joined_compound_later_in_the_sentence():
     assert values("reading is 500 and twentyone meters were checked", "reading") != [521]
     assert values("reading is twentyone, checked at bay thirtytwo", "reading") == [21]
+
+SPOKEN_PACK = TaskPackSpec.model_validate(dict(
+    id="spoken", version="1", title="Spoken",
+    steps=[dict(id="count", order=1, title="Count the boxes", fieldIds=["seen", "seal"]),
+           dict(id="slip", order=2, title="Read the packing list", fieldIds=["listed"]),
+           dict(id="flow", order=3, title="Describe the flow", fieldIds=["flow"]),
+           dict(id="tag", order=4, title="Find the tag", fieldIds=["tag"])],
+    fields=[dict(id="seen", label="Boxes received", type="number", unit="boxes", stepId="count"),
+            dict(id="seal", label="Packaging", type="enum", enumOptions=["Intact", "Damaged"], stepId="count"),
+            dict(id="listed", label="Expected boxes", type="number", unit="boxes", stepId="slip"),
+            dict(id="flow", label="Observed flow", type="enum", enumOptions=["Drip", "Steady stream", "No visible flow"],
+                 stepId="flow"),
+            dict(id="tag", label="Fixture tag", type="text", stepId="tag")]))
+
+
+def spoken(text, step):
+    return {x["fieldId"]: x["value"] for x in extract_fields(text, SPOKEN_PACK, step)}
+
+
+@pytest.mark.parametrize("text,step,expected", [
+    ("22.", "count", {"seen": 22}),
+    ("I can see twenty-two boxes.", "count", {"seen": 22}),
+    ("22 boxes मिले हैं और packaging intact है।", "count", {"seen": 22, "seal": "Intact"}),
+    ("22 डिब्बे हैं", "count", {"seen": 22}),
+    ("22 boxes mile hain aur packaging intact hai.", "count", {"seen": 22, "seal": "Intact"}),
+    ("22 dibbe hain", "count", {"seen": 22}),
+    ("6 boxes and the packaging is damaged, yes.", "count", {"seen": 6, "seal": "Damaged"}),
+    ("The packing list says 24 boxes.", "slip", {"listed": 24}),
+    ("It is a steady stream.", "flow", {"flow": "Steady stream"}),
+    ("पानी drip हो रहा है।", "flow", {"flow": "Drip"}),
+    ("no visible flow", "flow", {"flow": "No visible flow"}),
+    ("FX17.", "tag", {"tag": "FX17"}),
+    ("Fixture tag FX17 है।", "tag", {"tag": "FX17"}),
+])
+def test_natural_answers_are_read(text, step, expected):
+    assert spoken(text, step) == expected
+
+
+@pytest.mark.parametrize("text,step", [
+    ("Step 3 is done", "count"), ("I will count in 5 minutes", "count"), ("There are 2 damaged boxes", "count"),
+    ("There should be 24 boxes", "count"), ("The list says 24 boxes", "count"), ("24 or 25 boxes", "count"),
+    ("It is not 24 boxes", "count"), ("24 boxes नहीं हैं", "count"), ("Rack 4 has the boxes", "count"),
+    ("20 boxes here and 4 boxes there", "count"), ("half of 18 boxes", "count"), ("2 dozen boxes", "count"),
+    ("Is it 24 boxes?", "count"), ("3 people are here", "count"), ("24-B boxes", "count"),
+    ("packaging is not intact", "count"), ("packaging intact नहीं है", "count"), ("The box is damaged", "count"),
+    ("packaging is included", "count"), ("It is not a steady stream", "flow"), ("Is it a drip?", "flow"),
+    ("22 boxes nahin hain", "count"), ("shayad 22 boxes hain", "count"), ("2 boxes toote hain", "count"),
+    ("22 boxes hone chahiye", "count"), ("packaging intact nahin hai", "count"),
+    ("I cannot tell", "flow"), ("It is on shelf 4", "tag"),
+])
+def test_doubtful_natural_answers_ask_again(text, step):
+    assert spoken(text, step) == {}
+
+
+def test_photo_values_must_fit_the_checklist():
+    seal = next(f for f in SPOKEN_PACK.fields if f.id == "seal")
+    tag = next(f for f in SPOKEN_PACK.fields if f.id == "tag")
+    assert vision_value(seal, "intact") == "Intact"
+    assert vision_value(seal, "slightly open") is None
+    assert vision_value(tag, " FX-17 ") == "FX-17"
+    assert vision_value(tag, "  ") is None and vision_value(tag, None) is None
+
+
+def test_spoken_code_matches_the_printed_one():
+    from app.service import same_text
+    assert same_text("SW-6A", "SW6A") and same_text("SW-6A", "sw 6a") and same_text("Intact", "intact")
+    assert not same_text("SW-6A", "SW6B") and not same_text("1-23", "12-3") and not same_text("SW-6A", "SW-6")
