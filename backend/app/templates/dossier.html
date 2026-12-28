@@ -10,7 +10,8 @@
     h2 { font-size: 12pt; border-bottom: 1px solid #ccd3dd; padding-bottom: 2mm; margin-top: 8mm; }
     table { border-collapse: collapse; width: 100%; }
     th, td { border-bottom: 1px solid #e3e7ec; padding: 2mm; text-align: left; vertical-align: top; }
-    /* Fixed widths: a long fingerprint has no spaces, so it would push its column off the page. */
+    /* Fixed widths: a long fingerprint has no spaces, so it would push its column off the page.
+       WeasyPrint adds the cell padding on top, so the widths add up to 88%. */
     .register { table-layout: fixed; }
     .register td:first-child, .register td:last-child { font-size: 8pt; }
     .card { border: 1px solid #ccd3dd; padding: 4mm; margin-top: 3mm; }
@@ -36,7 +37,7 @@
     {% for c in dossier.task.calculations %}<tr><td>{{ c.label }}</td><td>{{ 'Not available' if c.value is none else c.value }}</td><td>calculated</td><td>Derived / none</td></tr>{% endfor %}
   </tbody></table>
   <h2>Evidence register</h2>
-  <table class="register"><thead><tr><th style="width: 27%">ID</th><th style="width: 13%">Type</th><th style="width: 18%">Step</th><th style="width: 14%">Quality</th><th style="width: 28%">SHA-256</th></tr></thead><tbody>
+  <table class="register"><thead><tr><th style="width: 24%">ID</th><th style="width: 10%">Type</th><th style="width: 15%">Step</th><th style="width: 11%">Quality</th><th style="width: 28%">SHA-256</th></tr></thead><tbody>
     {% for e in dossier.task.evidence %}<tr><td>{{ e.id }}</td><td>{{ e.type }}</td><td>{{ label('steps', e.stepId) }}</td><td>{{ e.quality }}</td><td>{{ e.sha256 or 'Text note' }}</td></tr>{% endfor %}
   </tbody></table>
   <h2>Validation and open questions</h2>
