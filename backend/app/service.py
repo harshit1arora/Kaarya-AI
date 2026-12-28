@@ -22,9 +22,14 @@ def uid(prefix: str) -> str:
 
 
 def iso(value) -> str | None:
+    # The audit chain hashes this string, so it must depend only on the instant,
+    # never on the session timezone a driver happens to return. SQLite hands back
+    # naive datetimes; Postgres timestamptz hands back aware ones in the server's
+    # timezone. Without the conversion the same event hashes differently on each.
     if value is None:
         return None
-    return value.replace(tzinfo=value.tzinfo or timezone.utc).isoformat()
+    aware = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return aware.astimezone(timezone.utc).isoformat()
 
 
 def pack_for(db: Session, task: Task) -> TaskPackSpec:
