@@ -198,13 +198,19 @@ def task_view(db: Session, task: Task, *, urls: bool = True) -> dict:
         except (ValueError, KeyError, TypeError, ZeroDivisionError):
             pass
         calculations.append({"id": c.id, "label": c.label, "value": value})
+    links = {}
+    if urls:
+        try:
+            links = storage.signed_downloads([e.object_key for e in task.evidence if e.object_key and e.status == "ready"])
+        except Exception:
+            pass  # the record still opens without its pictures
     evidence = []
     for e in sorted(task.evidence, key=lambda e: e.captured_at):
         url = None
         if urls and e.object_key and e.status == "ready":
             try:
                 if storage.configured():
-                    url = storage.signed_download(e.object_key)
+                    url = links.get(e.object_key)
                 elif e.mime and (e.mime.startswith("image/") or e.mime.startswith("audio/")):
                     url = f"data:{e.mime};base64,{base64.b64encode(storage.get(e.object_key)).decode()}"
             except Exception:

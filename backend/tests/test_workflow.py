@@ -18,7 +18,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.auth import current_user
 from app.db import Base, get_db
-from app.main import app
+from app.main import app, store_pdf
 from app.models import AuditEvent, Dossier, Profile, TaskPack
 from app.schemas import TaskPackSpec
 
@@ -586,7 +586,7 @@ def test_checklist_calculations_reach_the_report(client):
     assert _reportlab_fallback(dossier, "In Progress").startswith(b"%PDF")
 
 
-def test_retry_after_a_lost_reply_changes_nothing_twice(client):
+def test_retry_after_a_lost_reply_changes_nothing_twice(client, monkeypatch):
     api, actor = client
     actor["id"] = "admin"
     pack = TaskPackSpec(id="retry", version="1", title="Retry", organizer="Test", taskType="Other", synthetic=True,
@@ -605,6 +605,16 @@ def test_retry_after_a_lost_reply_changes_nothing_twice(client):
     retried = command(api, path + "/submit", done["version"], key="submit-1")
     assert sent.is_success and retried.is_success and retried.json()["version"] == sent.json()["version"]
     assert command(api, path + "/submit", done["version"], key="submit-2").status_code == 409
+    # The PDF is stored after the reply. When storage fails, the download draws it from the saved report.
+    with app.state.test_session_factory() as db:
+        dossier = db.scalar(select(Dossier).where(Dossier.task_id == sent.json()["id"]))
+        assert dossier.pdf_object_key
+        stored = api.get(path + "/dossier.pdf").content
+        monkeypatch.setattr("app.storage.put", lambda *args: 1 / 0)
+        dossier.pdf_object_key = None
+        db.commit()
+        store_pdf(db.get_bind(), dossier.id)
+    assert stored.startswith(b"%PDF") and api.get(path + "/dossier.pdf").content.startswith(b"%PDF")
 
     actor["id"] = "admin"
     choice = dict(decision="sign_off", remarks=" Thanks ")

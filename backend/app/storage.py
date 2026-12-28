@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import time
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
@@ -13,6 +15,12 @@ def configured() -> bool:
 
 def _local_allowed() -> bool:
     return os.getenv("KAARYA_ENV", "development") != "production"
+
+
+@lru_cache(maxsize=1)
+def _client() -> httpx.Client:
+    # One client keeps its connection open. A new one costs several trips to the storage region before it can ask.
+    return httpx.Client(timeout=45, limits=httpx.Limits(keepalive_expiry=60))
 
 
 def _headers() -> dict[str, str]:
@@ -38,13 +46,12 @@ def put(key: str, content: bytes, mime: str) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
         return
-    with httpx.Client(timeout=45) as client:
-        response = client.post(
-            _url("{bucket}/" + quote(key, safe="/")),
-            headers={**_headers(), "Content-Type": mime, "x-upsert": "false"},
-            content=content,
-        )
-        response.raise_for_status()
+    response = _client().post(
+        _url("{bucket}/" + quote(key, safe="/")),
+        headers={**_headers(), "Content-Type": mime, "x-upsert": "false"},
+        content=content,
+    )
+    response.raise_for_status()
 
 
 def get(key: str) -> bytes:
@@ -52,22 +59,33 @@ def get(key: str) -> bytes:
         if not _local_allowed():
             raise RuntimeError("Supabase Storage must be configured in production")
         return (Path(os.getenv("LOCAL_STORAGE_DIR", ".data")) / key).read_bytes()
-    with httpx.Client(timeout=45) as client:
-        response = client.get(_url("{bucket}/" + quote(key, safe="/")), headers=_headers())
-        response.raise_for_status()
-        return response.content
+    response = _client().get(_url("{bucket}/" + quote(key, safe="/")), headers=_headers())
+    response.raise_for_status()
+    return response.content
 
 
-def signed_download(key: str) -> str | None:
-    if not configured():
-        return None
-    with httpx.Client(timeout=15) as client:
-        response = client.post(
-            f"{os.environ['SUPABASE_URL'].rstrip('/')}/storage/v1/object/sign/"
-            f"{quote(os.getenv('SUPABASE_STORAGE_BUCKET', 'task-evidence'), safe='')}/{quote(key, safe='/')}",
+_links: dict[str, tuple[str, float]] = {}  # object key -> link and when to stop handing it out
+
+
+def signed_downloads(keys: list[str]) -> dict[str, str]:
+    """Private links that work for 10 minutes. Asked for together, because storage is far from the server."""
+    if not configured() or not keys:
+        return {}
+    now = time.monotonic()
+    known = dict(_links)
+    wanted = [key for key in dict.fromkeys(keys) if known.get(key, ("", 0))[1] <= now]
+    if wanted:
+        base = f"{os.environ['SUPABASE_URL'].rstrip('/')}/storage/v1"
+        response = _client().post(
+            f"{base}/object/sign/{quote(os.getenv('SUPABASE_STORAGE_BUCKET', 'task-evidence'), safe='')}",
             headers={**_headers(), "Content-Type": "application/json"},
-            json={"expiresIn": 600},
+            json={"expiresIn": 600, "paths": wanted}, timeout=15,
         )
         response.raise_for_status()
-        path = response.json().get("signedURL") or response.json().get("signedUrl")
-        return f"{os.environ['SUPABASE_URL'].rstrip('/')}/storage/v1{path}" if path else None
+        if len(_links) > 2000:
+            _links.clear()
+        for item in response.json():
+            path = item.get("signedURL") or item.get("signedUrl")
+            if path and item.get("path") in wanted:
+                known[item["path"]] = _links[item["path"]] = (base + path, now + 300)
+    return {key: known[key][0] for key in keys if key in known}

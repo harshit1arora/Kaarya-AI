@@ -3,10 +3,11 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import os
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import select
@@ -571,8 +572,24 @@ def validation(task_id: str, db: Session = Depends(get_db), user: Profile = Depe
             "outcomes": evaluate(task, pack)}
 
 
+def store_pdf(bind, dossier_id: str) -> None:
+    """Runs after the reply, so nobody waits for it. If it fails, the download draws the PDF from the saved content."""
+    from .pdf import render_dossier
+    try:
+        with Session(bind) as db:
+            dossier = db.get(Dossier, dossier_id)
+            key = f"{dossier.task_id}/dossiers/{dossier.id}.pdf"
+            pdf = render_dossier(dossier.content, dossier.status)
+            db.rollback()
+            storage.put(key, pdf, "application/pdf")
+            dossier.pdf_object_key = key
+            db.commit()
+    except Exception as error:
+        logging.getLogger("uvicorn.error").warning("Report PDF was not stored (%s)", type(error).__name__)
+
+
 @app.post("/api/v1/tasks/{task_id}/submit")
-def submit(task_id: str, idempotency_key: str | None = Header(default=None), if_match: str | None = Header(default=None),
+def submit(task_id: str, background: BackgroundTasks, idempotency_key: str | None = Header(default=None), if_match: str | None = Header(default=None),
            db: Session = Depends(get_db), user: Profile = Depends(require_role("worker"))):
     if already_applied(db, task := get_task(db, task_id, user), user, idempotency_key, {"submit": True}):
         return task_view(db, task)
@@ -588,20 +605,18 @@ def submit(task_id: str, idempotency_key: str | None = Header(default=None), if_
     audit(db, task, user, "Submitted to manager" if db.get(Profile, task.reviewer_id).role == "admin" else "Submitted for expert review", {"taskVersion": task.version})
     db.flush()
     db.expire(task, ["audit"])
-    from .pdf import render_dossier
     content = dossier_content(db, task)
     dossier = Dossier(id=uid("D"), task_id=task.id, task_version=task.version,
                       status="Under Review", content=content)
-    dossier.pdf_object_key = f"{task.id}/dossiers/{dossier.id}.pdf"
-    storage.put(dossier.pdf_object_key, render_dossier(content, dossier.status), "application/pdf")
     db.add(dossier)
     finish(db, task, increment=False)
+    background.add_task(store_pdf, db.get_bind(), dossier.id)
     db.expire_all()
     return task_view(db, get_task(db, task_id, user))
 
 
 @app.post("/api/v1/tasks/{task_id}/review")
-def review(task_id: str, body: ReviewIn, idempotency_key: str | None = Header(default=None),
+def review(task_id: str, body: ReviewIn, background: BackgroundTasks, idempotency_key: str | None = Header(default=None),
            if_match: str | None = Header(default=None), db: Session = Depends(get_db),
            user: Profile = Depends(require_role("admin", "reviewer"))):
     body.remarks = body.remarks.strip()
@@ -653,14 +668,12 @@ def review(task_id: str, body: ReviewIn, idempotency_key: str | None = Header(de
           detail)
     db.flush()
     db.expire(task, ["reviews", "audit"])
-    from .pdf import render_dossier
     content = dossier_content(db, task)
     dossier = Dossier(id=uid("D"), task_id=task.id, task_version=task.version,
                       status="Reviewed" if body.decision == "sign_off" else "Incomplete", content=content)
-    dossier.pdf_object_key = f"{task.id}/dossiers/{dossier.id}.pdf"
-    storage.put(dossier.pdf_object_key, render_dossier(content, dossier.status), "application/pdf")
     db.add(dossier)
     finish(db, task, increment=False)
+    background.add_task(store_pdf, db.get_bind(), dossier.id)
     db.expire_all()
     return task_view(db, get_task(db, task_id, user))
 
