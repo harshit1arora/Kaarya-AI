@@ -13,6 +13,7 @@ export interface LivePack {
 }
 
 export interface LiveTask {
+  priority?: string; site?: string; dueAt?: string | null;
   id: string;
   code: string;
   title: string;
@@ -23,7 +24,7 @@ export interface LiveTask {
   stepStatus: Record<string, string>;
   version: number;
   synthetic: boolean;
-  fields: Record<string, { fieldId: string; value: string | number | boolean | null; unit?: string; state: string; derivedFrom?:string[]; evidenceId?: string }>;
+  fields: Record<string, { fieldId: string; value: string | number | boolean | null; unit?: string; state: string; confidence?:number|null; derivedFrom?:string[]; evidenceId?: string }>;
   evidence: Array<{ id: string; stepId: string; type: string; label: string; quality: string; status: string; supersededBy?: string; dataUrl?: string; transcript?: string; extracted?: Array<{ fieldId: string; value: string | number; confidence: number | null }> }>;
   conflicts: Array<{ id: string; fieldId: string; resolved: boolean; values: Array<{ value: string | number; evidenceId: string; candidateId: string }> }>;
   escalations: Array<{ id: string; workerRequest: string; status: string }>;
@@ -31,6 +32,7 @@ export interface LiveTask {
                     meta?: { extracted?: Array<{ fieldId: string }>; character?: string; replyService?: string } | null }>;
   readyForReview?: boolean;
   correction?: {stepId:string;changed:boolean;resolved:boolean} | null;
+  managerName?: string;
   reviewer: { remarks?:string; name?: string; conclusion?: string; signedAt?: string };
   validation: Array<{ ruleId: string; result: string; reason: string; stepId?: string }>;
 }

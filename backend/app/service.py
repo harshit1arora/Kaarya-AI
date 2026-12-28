@@ -185,6 +185,7 @@ def task_view(db: Session, task: Task, *, urls: bool = True) -> dict:
             "packVersion": task.pack_version, "site": task.site, "location": task.location,
             "priority": task.priority, "state": task.state, "assignee": db.get(Profile, task.assignee_id).display_name,
             "assigneeId": task.assignee_id, "reviewerId": task.reviewer_id,
+            "managerName": owner.display_name if (owner := db.get(Profile, task.reviewer_id)).role == "admin" else None,
             "createdAt": iso(task.created_at), "updatedAt": iso(task.updated_at),
             "dueAt": iso(task.due_at), "stepStatus": task.step_status, "currentStepId": task.current_step_id,
             "fields": fields, "evidence": evidence, "conflicts": conflicts,

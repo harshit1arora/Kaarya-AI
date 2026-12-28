@@ -6,6 +6,8 @@ type Session = {
   id: string;
   name: string;
   verifiedEmail?: string;
+  contact?: string;
+  teamAccess?: string;
   guest?: boolean;
   expires: number;
 };
@@ -31,5 +33,7 @@ export function verifySession(token?: string): Session | null {
   const account: Session = JSON.parse(
     Buffer.from(payload, "base64url").toString(),
   );
+  if (account.teamAccess && (!process.env.KAARYA_TEMP_ADMIN ||
+      account.teamAccess !== sign("team/" + process.env.KAARYA_TEMP_ADMIN))) return null;
   return account.expires > Date.now() ? account : null;
 }

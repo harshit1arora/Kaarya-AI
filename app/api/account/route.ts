@@ -5,6 +5,7 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from "crypto";
 import { promisify } from "util";
 import { NextResponse } from "next/server";
 
+import { sign } from "@/lib/session-token";
 import { startSession } from "@/lib/account";
 
 const derive = promisify(scrypt);
@@ -46,7 +47,7 @@ export async function POST(req: Request) {
     .toLowerCase();
   const password = String(data.get("password") || "");
   const name = String(data.get("name") || "").trim();
-  const prefix = "/login?mode=" + (signup ? "signup" : "login") + "&error=";
+  const prefix = "/login?mode=" + (signup ? "signup" : data.get("mode")==="admin" ? "admin" : "login") + "&error=";
   if (
     !/^\S+@\S+\.\S+$/.test(email) ||
     email.length > 254 ||
@@ -60,6 +61,18 @@ export async function POST(req: Request) {
   const path = "accounts/" + id + ".json";
   let error = "";
   try {
+    // Reserved login is independent of self-service accounts and disabled by default.
+    if (email === "team-admin@kaarya.test") {
+      const [until, salt, verifier] = (process.env.KAARYA_TEMP_ADMIN || "").split(":");
+      const expires = Number(until) * 1000;
+      if (signup || data.get("mode") !== "admin" || !Number.isSafeInteger(expires) ||
+          expires <= Date.now() || !salt || !/^[0-9a-f]{128}$/.test(verifier || ""))
+        return redirect(prefix + "credentials");
+      const actual = (await derive(password, salt, 64)) as Buffer;
+      if (!timingSafeEqual(actual, Buffer.from(verifier, "hex"))) return redirect(prefix + "credentials");
+      await startSession(sign("team-admin-id"), "Team Manager", undefined, false, email, expires);
+      return redirect("/admin");
+    }
     const result = await get(path, { access: "private", useCache: false });
     if (signup) {
       if (result) error = "exists";
@@ -79,7 +92,7 @@ export async function POST(req: Request) {
           if (await get(path,{access:"private",useCache:false})) return redirect(prefix+"exists");
           throw err;
         }
-        await startSession(id, name);
+        await startSession(id, name, undefined, false, email);
       }
     } else {
       const record = result?.stream
@@ -87,12 +100,12 @@ export async function POST(req: Request) {
         : null;
       const hash = (await derive(password, record?.salt || id, 64)) as Buffer;
       if (record && timingSafeEqual(hash, Buffer.from(record.hash, "hex")))
-        await startSession(id, record.name);
+        await startSession(id, record.name, undefined, false, email);
       else error = "credentials";
     }
   } catch {
     error = "service";
   }
   if (error) return redirect(prefix + error);
-  return redirect("/app");
+  return redirect(process.env.NEXT_PUBLIC_BACKEND_URL ? "/admin" : "/app");
 }

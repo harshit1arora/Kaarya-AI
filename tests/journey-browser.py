@@ -172,7 +172,7 @@ def connected_account(page):
     reports = []
     def bridge(route):
         tokens.append(1)
-        if len(tokens)==1:
+        if len(tokens)==2:
             route.fulfill(status=503,json={})
         else:
             route.fulfill(json={"token":"loopback-fixture"})
@@ -192,7 +192,8 @@ def connected_account(page):
     press(page,"Retry loading assignments")
     expect(page.get_by_text("No assignments yet",exact=True)).to_be_visible()
     assert not reports, reports
-    assert len(tokens)==2, tokens
+    # Role lookup on login, first workspace request, and manual retry.
+    assert len(tokens)==3, tokens
     check(page,"connected sign-up and retry")
 
 

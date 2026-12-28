@@ -10,10 +10,10 @@ import { ApiError, changedTasks, configured, download, executeQueued, mutate, re
   upload, type LivePack, type LiveTask, type TaskVersion } from "@/lib/live-api";
 import { workerLang } from "@/lib/voice/workspace";
 
+const displayState = (t: LiveTask) => t.state === "Expert Review" ? "Submitted" : t.state === "Reviewed" ? "Approved" : t.state;
 type Identity = { id: string; name: string; role: "worker" | "reviewer" | "admin"; qualification?: string };
 type PackSummary = Pick<LivePack, "id" | "version" | "title" | "synthetic">;
 type Candidate = { id: string; evidenceId: string; value: string | number; status: string; confidence: number | null };
-type UserSummary = { id: string; name: string; email?: string; role: "worker" | "reviewer" | "admin"; qualification?: string };
 
 function message(error: unknown): string {
   if (error instanceof Error && error.name === "TimeoutError") return "The assignment server took too long to respond. Please try again.";
@@ -42,8 +42,6 @@ export default function LiveWorkspace() {
   const [validation,setValidation] = useState<{id:string;version:number;ready:boolean}>();
   const [editing,setEditing] = useState("");
   const [identity, setIdentity] = useState<Identity | null>(null);
-  const [packs, setPacks] = useState<PackSummary[]>([]);
-  const [users, setUsers] = useState<UserSummary[]>([]);
   const [tasks, setTasks] = useState<LiveTask[]>([]);
   const [task, setTask] = useState<LiveTask | null>(null);
   const [pack, setPack] = useState<LivePack | null>(null);
@@ -56,19 +54,14 @@ export default function LiveWorkspace() {
   const [notice, setNotice] = useState("");
   const taskKey = JSON.stringify([identity?.id, task?.id]);
   const stepKey = JSON.stringify([taskKey, task?.currentStepId]);
-  const reviewKey = JSON.stringify([taskKey, task?.version]);
   const [note, setNote] = useDraft(stepKey, "");
   const [transcriptEvidenceId, setTranscriptEvidenceId] = useDraft(stepKey, "");
   const [fieldEntry, setFieldEntry] = useDraft<Record<string, string>>(taskKey, {});
-  const [reviewRemarks, setReviewRemarks] = useDraft(reviewKey, "");
-  const [reviewConclusion, setReviewConclusion] = useDraft(reviewKey, "");
-  const [returnStep, setReturnStep] = useDraft(reviewKey, "");
   const selection = useRef(0);
   const [switching, setSwitching] = useState(false);
   const locked = task?.state === "Reviewed" || task?.state === "Expert Review";
   const editable = identity?.role === "worker" && !locked;
   const taskPending = syncItems.some(item => item.taskId === task?.id);
-  const [newTask, setNewTask] = useState({ code: "", title: "", pack: "", assignee: "", reviewer: "" });
   const recorder = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
   const [recording, setRecording] = useState(false);
@@ -115,10 +108,10 @@ export default function LiveWorkspace() {
       const match = (t:LiveTask) => Number(focus.matches.test(t.title+" "+(packList.find(p=>p.id===t.packId&&p.version===t.packVersion)?.title??"")));
       taskList.sort((a,b)=>match(b)-match(a));
     }
-    setIdentity(me); setPacks(packList); setTasks(taskList);
-    setUsers(me.role === "admin" ? await request<UserSummary[]>("/api/v1/users") : []);
+    if (me.role !== "worker") { window.location.replace("/admin"); return; }
+    setIdentity(me); setTasks(taskList);
     const id = taskList.find(t=>t.id===selectedId)?.id ??
-      taskList.find(t=>me.role==="reviewer" ? t.state==="Expert Review" : t.state==="In Progress" && t.reviewer.remarks)?.id ??
+      taskList.find(t=>t.state==="In Progress" && t.reviewer.remarks)?.id ??
       taskList.find(t=>t.state==="Assigned" || t.state==="In Progress")?.id ?? taskList[0]?.id;
     if (id) await selectTask(id);
     else { setTask(null); setPack(null); }
@@ -139,7 +132,7 @@ export default function LiveWorkspace() {
     return () => { cancelled = true; };
   }, [task?.id, task?.version, pack?.version]);
 
-  // Keep worker and reviewer screens in step: poll which tasks changed, then
+  // Keep worker and manager screens in step: poll which tasks changed, then
   // refetch only those. Paused while this screen is mid-action or offline.
   const syncing = useRef(false);
   const syncState = useRef({ tasks, task, busy, switching, recording });
@@ -157,7 +150,12 @@ export default function LiveWorkspace() {
         if (!changed.length) return;
         const fresh = syncState.current;
         if (fresh.busy || fresh.switching || fresh.recording) return;
-        setTasks(await request<LiveTask[]>("/api/v1/tasks"));
+        const updated = await request<LiveTask[]>("/api/v1/tasks");
+        setTasks(updated);
+        if (!fresh.task && updated.length) {
+          await selectTask(updated[0].id);
+          return;
+        }
         if (fresh.task && changed.includes(fresh.task.id)) {
           const next = await request<LiveTask>(`/api/v1/tasks/${fresh.task.id}`);
           setTask(current => current?.id === next.id && current.version < next.version ? next : current);
@@ -171,7 +169,7 @@ export default function LiveWorkspace() {
     document.addEventListener("visibilitychange", wake);
     return () => { clearInterval(timer); window.removeEventListener("focus", wake);
                    document.removeEventListener("visibilitychange", wake); };
-  }, [identity]);
+  }, [identity, selectTask]);
 
   useEffect(() => {
     const onOnline = () => { if (!busy && !switching) void replay(); };
@@ -378,12 +376,13 @@ export default function LiveWorkspace() {
        label={task ? (pack?.synthetic?"Practice task":"Assigned task")+" / "+task.code:"Assignments"}
        title={switching?"Opening your assignment":task?.title || (error?"Unable to load your task":"No assignments yet")}
        status={switching || !task ? undefined : task.state==="Reviewed" ? "Approved" : locked ? "Submitted" : feedback ? "Changes requested" : showReport ? "Ready to submit" : undefined}
-       description={switching?"Checking your progress...":!task?"New tasks from your coordinator will appear here.":locked?(task.state==="Reviewed"?(task.reviewer.remarks || "Review complete"):"Submitted for expert review"):feedback || (showReport?"Check your observations and evidence before submitting.":currentStep?.instruction || currentStep?.title || "Open your task to see what comes next.")}
+       description={switching?"Checking your progress...":!task?"New tasks from your manager will appear here.":locked?(task.state==="Reviewed"?(task.reviewer.remarks || "Review complete"):(task.managerName ? "Submitted to your manager" : "Submitted for review")):feedback || (showReport?"Check your observations and evidence before submitting.":currentStep?.instruction || currentStep?.title || "Open your task to see what comes next.")}
        action={!task?"Check for assignments":locked?"View report":showReport?"Review report":feedback?"Fix observation":(task.state==="Assigned"?"Start":"Continue")+" with "+character}
        open={task?()=>{showDetails(false);setWorking(true)}:refreshList} disabled={busy||switching}
        steps={pack?.steps||[]} progress={task?.stepStatus} current={showReport?undefined:task?.currentStepId}
        notice={<>{error&&<p role="alert">{error}</p>}{pending>0&&<p role="status">{pending} changes waiting to sync. Open your task to check them.</p>}</>}>
-       {tasks.length>1 && <label>Assignment <select value={task?.id||""} disabled={busy||switching} onChange={e=>void selectTask(e.target.value)}>{!task&&<option value="" disabled>Choose a task</option>}{tasks.map(t=><option key={t.id} value={t.id}>{t.code} / {t.title} / {t.state}</option>)}</select></label>}
+       {tasks.length>1 && <label>Assignment <select value={task?.id||""} disabled={busy||switching} onChange={e=>void selectTask(e.target.value)}>{!task&&<option value="" disabled>Choose a task</option>}{tasks.map(t=><option key={t.id} value={t.id}>{t.code} / {t.title} / {displayState(t)}</option>)}</select></label>}
+       {task && <small>{task.managerName && "Manager · "+task.managerName+" · "}{task.priority === "high" ? "High priority · " : ""}{task.site}{task.dueAt ? " · Due "+new Date(task.dueAt).toLocaleString() : ""}</small>}
        {task && <button onClick={refreshList} disabled={busy||switching}>Refresh assignments</button>}
       </Workspace> : <>
       {!room&&<SpaceHeader/>}
@@ -391,7 +390,7 @@ export default function LiveWorkspace() {
         {!room&&<>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div><h1 className="text-2xl font-semibold">{identity?.role==="worker"?"My assignments":"Assignment workspace"}</h1>
-            <p className="text-sm opacity-70">{identity?.role==="worker"?profile?.profession:"Tasks and expert review"}</p></div>
+            <p className="text-sm opacity-70">{identity?.role==="worker"?profile?.profession:"Tasks"}</p></div>
           {identity?.role==="worker" && <button className="btn btn-sm" disabled={recording||busy||switching} onClick={()=>setWorking(false)}>Back to dashboard</button>}
           {details && editable && !showReport && <button className="btn btn-primary" disabled={busy||recording||switching} onClick={()=>showDetails(false)}>Return to Copilot</button>}
         </div>
@@ -439,50 +438,6 @@ export default function LiveWorkspace() {
             </div>}
           </div></div>}
 
-          {identity.role === "admin" && <div className="card card-border bg-base-100"><div className="card-body">
-            <h2 className="card-title">Task administration</h2>
-            <p className="text-sm">Accounts appear here after each person signs in and opens the connected workspace once.</p>
-            <div className="space-y-2">{users.map((person) => <form key={person.id} className="grid gap-2 rounded-lg border p-2 sm:grid-cols-[1fr_130px_1fr_auto]"
-              onSubmit={async (event) => { event.preventDefault(); setError("");
-                const form = new FormData(event.currentTarget);
-                try { await request(`/api/v1/users/${person.id}/role`, { method: "POST", headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ role: form.get("role"), qualification: form.get("qualification") || null }) });
-                  await refresh(task?.id); setNotice(`Updated ${person.name}'s role.`); }
-                catch (e) { setError(message(e)); }
-              }}>
-              <span className="truncate text-sm">{person.name}<small className="block opacity-60">{person.email || person.id.slice(0, 12)}</small></span>
-              <select className="select select-sm" name="role" defaultValue={person.role}>
-                <option value="worker">Worker</option><option value="reviewer">Reviewer</option><option value="admin">Admin</option>
-              </select>
-              <input className="input input-sm" name="qualification" placeholder="Reviewer qualification" defaultValue={person.qualification || ""} />
-              <button className="btn btn-sm" type="submit">Save role</button>
-            </form>)}</div>
-            <label className="block text-sm">Import task pack JSON<input className="file-input mt-1 w-full" type="file" accept=".json,application/json" onChange={async (event) => {
-              const file = event.target.files?.[0]; if (!file) return;
-              try { await request("/api/v1/packs", { method: "POST", headers: { "Content-Type": "application/json" }, body: await file.text() }); await refresh(); setNotice("Pack imported."); }
-              catch (e) { setError(message(e)); }
-            }} /></label>
-            <div className="grid gap-2 sm:grid-cols-2">
-              <input className="input w-full" placeholder="Task code" value={newTask.code} onChange={(e) => setNewTask({ ...newTask, code: e.target.value })} />
-              <input className="input w-full" placeholder="Task title" value={newTask.title} onChange={(e) => setNewTask({ ...newTask, title: e.target.value })} />
-              <select className="select w-full" value={newTask.pack} onChange={(e) => setNewTask({ ...newTask, pack: e.target.value })}>
-                <option value="">Select pack</option>{packs.map((p) => <option key={`${p.id}:${p.version}`} value={`${p.id}:${p.version}`}>{p.title} · {p.version}</option>)}
-              </select>
-              <select className="select w-full" value={newTask.assignee} onChange={(e) => setNewTask({ ...newTask, assignee: e.target.value })}>
-                <option value="">Select worker</option>{users.filter((p) => p.role === "worker").map((p) => <option key={p.id} value={p.id}>{p.name} · {p.email || p.id.slice(0, 8)}</option>)}
-              </select>
-              <select className="select w-full" value={newTask.reviewer} onChange={(e) => setNewTask({ ...newTask, reviewer: e.target.value })}>
-                <option value="">Select qualified reviewer</option>{users.filter((p) => p.role === "reviewer" && p.qualification).map((p) => <option key={p.id} value={p.id}>{p.name} · {p.qualification}</option>)}
-              </select>
-            </div>
-            <div className="card-actions justify-end"><button className="btn" onClick={async () => {
-              const selected = packs.find((p) => `${p.id}:${p.version}` === newTask.pack); if (!selected) return;
-              try { const created = await request<LiveTask>("/api/v1/tasks", { method: "POST", headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ code: newTask.code, title: newTask.title, packId: selected.id, packVersion: selected.version,
-                  assigneeId: newTask.assignee, reviewerId: newTask.reviewer }) });
-                await refresh(created.id); setNotice("Task assigned."); } catch (e) { setError(message(e)); }
-            }}>Assign task</button></div>
-          </div></div>}
 
           <div className="grid gap-4 lg:grid-cols-[220px_minmax(0,1fr)] assignment-grid">
             <div className="card card-border h-fit bg-base-100"><div className="card-body">
@@ -490,13 +445,13 @@ export default function LiveWorkspace() {
               {identity.role==="worker" && focus && <p className="text-sm">{focus.tip}</p>}
               {tasks.length === 0 && <p className="text-sm">No tasks assigned yet.</p>}
               {tasks.map((item) => <button key={item.id} disabled={busy || recording} aria-pressed={task?.id===item.id} className={`btn justify-start text-left ${task?.id === item.id ? "btn-primary" : ""}`}
-                onClick={() => void selectTask(item.id).catch((e) => setError(message(e)))}>{identity.role==="worker" && focus ? <span className="whitespace-normal">{item.title}<br/>{item.code} · {item.state}</span> : <>{item.code} · {item.state}</>}</button>)}
+                onClick={() => void selectTask(item.id).catch((e) => setError(message(e)))}>{identity.role==="worker" && focus ? <span className="whitespace-normal">{item.title}<br/>{item.code} · {displayState(item)}</span> : <>{item.code} · {displayState(item)}</>}</button>)}
             </div></div>
 
             {switching && <p role="status">Opening task…</p>}
             {task && pack && !switching && <fieldset key={task.id} disabled={busy} className="min-w-0 space-y-4 assignment-body rb-live">
               <div className="card card-border bg-base-100"><div className="card-body">
-                <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="card-title">{task.title}</h2><span className="badge">{task.state} · v{task.version}</span></div>
+                <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="card-title">{task.title}</h2><span className="badge">{displayState(task)} · v{task.version}</span></div>
                 <p className="text-sm">{pack.title} · v{pack.version}</p>
                 {needsFix && !task.correction && <div role="status" className="alert alert-warning">Changes requested · {task.reviewer.remarks}</div>}
                 {task.correction && <div role="status" className="rounded-lg border border-amber-500 p-3">
@@ -507,7 +462,7 @@ export default function LiveWorkspace() {
                     : "Update the observation or replace the evidence below."}</p>}
                 </div>}
                 {locked && <div role="status" className="rounded-lg border p-3">
-                  <strong>{task.state === "Reviewed" ? "Review complete" : "Submitted for expert review"}</strong>
+                  <strong>{task.state === "Reviewed" ? "Review complete" : (task.managerName ? "Submitted to your manager" : "Submitted for review")}</strong>
                   {task.state === "Reviewed" && <>
                     <p>{task.reviewer.name} {task.reviewer.signedAt && new Date(task.reviewer.signedAt).toLocaleString()}</p>
                     <p>{task.reviewer.conclusion}</p><p>{task.reviewer.remarks}</p>
@@ -624,26 +579,6 @@ export default function LiveWorkspace() {
                 </div>
               </div></div>
 
-              {identity.role === "reviewer" && task.state === "Expert Review" && <div className="card card-border bg-base-100"><div className="card-body space-y-2">
-                <h2 className="card-title">Expert conclusion</h2>
-                <p className="text-sm">Signing as {identity.name} · {identity.qualification || "Qualification missing"}</p>
-                <textarea aria-label="Professional conclusion" className="textarea w-full" placeholder="Professional conclusion" value={reviewConclusion} onChange={(e) => setReviewConclusion(e.target.value)} />
-                <label>Step to correct
-                  <select className="select w-full" value={returnStep} onChange={e=>setReturnStep(e.target.value)}>
-                    <option value="">Choose a step if returning this report</option>
-                    {pack.steps.map(s=><option key={s.id} value={s.id}>{s.title}</option>)}
-                  </select>
-                </label>
-                <textarea aria-label="Remarks or reason for return" className="textarea w-full" placeholder="Remarks or reason for return" value={reviewRemarks} onChange={(e) => setReviewRemarks(e.target.value)} />
-                <div className="card-actions justify-end">
-                  <button className="btn" disabled={busy || !returnStep || !reviewRemarks.trim()} onClick={() => void act("/review", { decision: "return", stepId:returnStep, remarks: task.readyForReview===undefined ? (pack.steps.find(s=>s.id===returnStep)?.title+" · "+reviewRemarks) : reviewRemarks })}>Return</button>
-                  <button className="btn btn-primary" disabled={busy || !identity.qualification || !reviewConclusion.trim()}
-                    onClick={() => {
-                      if (window.confirm("Sign off "+task.code+" · "+task.title+"? This locks the report."))
-                        void act("/review", { decision: "sign_off", remarks: reviewRemarks, conclusion: reviewConclusion });
-                    }}>Sign off</button>
-                </div>
-              </div></div>}
             </fieldset>}
           </div>
         </>}

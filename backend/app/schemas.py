@@ -3,7 +3,7 @@ from __future__ import annotations
 import ast
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 
 class EvidenceRequirement(BaseModel):
@@ -152,12 +152,13 @@ def validate_expression(expression: str, names: set[str]) -> None:
 
 
 class TaskCreate(BaseModel):
-    code: str
-    title: str
+    dueAt: AwareDatetime | None = None
+    code: str = Field(min_length=1, max_length=100)
+    title: str = Field(min_length=1, max_length=240)
     packId: str
     packVersion: str
     assigneeId: str
-    reviewerId: str
+    reviewerId: str | None = None  # Legacy expert assignments only
     site: str = ""
     location: str = ""
     priority: Literal["low", "normal", "high"] = "normal"
