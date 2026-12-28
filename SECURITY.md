@@ -1,9 +1,14 @@
-# Security deployment checklist
+# Security settings
 
-Production and demo must use separate Vercel projects, storage, databases, and secrets. Set `KARYA_AUTH_MODE=verified` and `KARYA_DEMO_MODE=false` in production. Enable guest access only in the isolated demo with `KARYA_DEMO_MODE=true`. Existing password accounts require a verified identity migration before disabling legacy sign-in for their users.
+Nothing here blocks a deployment. Missing settings only leave the protection noted below switched off.
 
-Set `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` in each Vercel project. Production API quotas fail closed when the shared limiter is unavailable. Do not put the token in `NEXT_PUBLIC_*` variables. Configure the Render backend's `FRONTEND_ORIGIN` to the exact production Vercel origin.
+| Setting | Where | Effect |
+|---|---|---|
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Vercel | Limits and log-outs apply across all server instances. Without them each instance counts alone, and a copied cookie can still work on another instance after log-out. |
+| `KARYA_DEMO_MODE=false` | Vercel | Turns guest practice off. |
+| `KARYA_SESSION_SECRET` | Vercel | Changing it signs everyone out. |
+| `KAARYA_ADMIN_VERIFIER` | Vercel | Changing it changes the manager password and signs managers out. Use a long random password. |
+| `KAARYA_BRIDGE_SECRET` | Vercel and Render | Must match on both. Anyone who has it can act as any user, so change both together if it is ever shared. |
+| `KAARYA_ADMIN_EMAILS` | Render | Google accounts with manager access. Removing an address removes the access at the next sign-in. |
 
-Rotate any Sarvam key that has been shared outside the server environment, along with `KARYA_SESSION_SECRET` and `KAARYA_BRIDGE_SECRET`. Update both ends of the bridge together. Set `KARYA_SESSION_NOT_BEFORE` to the current Unix time in milliseconds during incident response to invalidate older cookies. Session records also revoke copied cookies after logout. Production stores them with a seven-day Redis expiry; local development uses private storage.
-
-Run `npm test`, `npm run typecheck`, `npm run build`, and `python -m pytest -q` from `backend/`. Test a real sign-in, logout replay, worker/reviewer access denial, upload rejection, and the live voice path in each deployed environment. Do not put secrets, raw audio, transcripts, or bearer tokens in application logs.
+Never put a secret in a `NEXT_PUBLIC_*` variable, a commit or a group chat.

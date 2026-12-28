@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import ast
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 
 class EvidenceRequirement(BaseModel):
@@ -152,19 +152,20 @@ def validate_expression(expression: str, names: set[str]) -> None:
 
 
 class TaskCreate(BaseModel):
-    code: str
-    title: str
+    dueAt: AwareDatetime | None = None
+    code: str = Field(min_length=1, max_length=100)
+    title: str = Field(min_length=1, max_length=240)
     packId: str
     packVersion: str
     assigneeId: str
-    reviewerId: str
+    reviewerId: str | None = None  # Legacy expert assignments only
     site: str = ""
     location: str = ""
     priority: Literal["low", "normal", "high"] = "normal"
 
 
 class TurnIn(BaseModel):
-    text: str | None = None
+    text: str | None = Field(default=None, max_length=4000)
     evidenceId: str | None = None
     lang: str = Field(default="hi-IN", pattern=r"^(?:[a-z]{2}-IN|unknown)$")
     noisy: bool = False
@@ -174,8 +175,8 @@ class TurnIn(BaseModel):
 class CandidateIn(BaseModel):
     fieldId: str
     evidenceId: str
-    value: str | float | bool
-    unit: str | None = None
+    value: Annotated[str, Field(max_length=2000)] | float | bool
+    unit: str | None = Field(default=None, max_length=60)
 
 
 class CandidateChoice(BaseModel):
@@ -183,16 +184,16 @@ class CandidateChoice(BaseModel):
 
 
 class EscalationIn(BaseModel):
-    request: str
-    reason: str = "Worker requested a qualified decision"
-    qualification: str = "qualified reviewer"
+    request: str = Field(max_length=4000)
+    reason: str = Field(default="Worker requested a qualified decision", max_length=1000)
+    qualification: str = Field(default="qualified reviewer", max_length=160)
 
 
 class ReviewIn(BaseModel):
     decision: Literal["sign_off", "return"]
     stepId: str | None = None
-    remarks: str
-    conclusion: str | None = None
+    remarks: str = Field(max_length=4000)
+    conclusion: str | None = Field(default=None, max_length=4000)
 
 
 class UserRoleIn(BaseModel):

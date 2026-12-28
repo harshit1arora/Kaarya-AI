@@ -6,7 +6,7 @@ import { putBlob } from "@/lib/idb";
 import type { Task } from "@/lib/types";
 import dynamic from "next/dynamic";
 import {organizerPacks} from "@/lib/organizer";
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
@@ -28,7 +28,7 @@ import { TASK_PACK } from "@/lib/taskpack";
 import { Brand } from "@/components/Brand";
 import { useAppStore } from "@/store/useAppStore";
 import type { Profile } from "@/lib/worker-profile";
-import { WorkProfile } from "../WorkProfile";
+import { GuestPractice, WorkProfile } from "../WorkProfile";
 export {WorkProfile};
 const languages = {
   English: "en-IN",
@@ -58,11 +58,12 @@ export function AppShell({
   id: string;
 }) {
   const path = usePathname();
-  const connected = !!process.env.NEXT_PUBLIC_BACKEND_URL;
+  const guest = useContext(GuestPractice);
+  const connected = !guest && !!process.env.NEXT_PUBLIC_BACKEND_URL;
   const params=useSearchParams();
   const [selection,choose]=useState<{role:string,id:string}>();
   const selectPack=(id:string)=>choose({role:profile.profession,id});
-  const packId=selection?.role===profile.profession?selection.id:practiceFor(profile.profession).id;
+  const packId=selection?.role===profile.profession?selection.id:practiceFor(profile.profession, guest).id;
   const home=!connected&&(path==="/app"||path==="/app/tasks")&&params.get("view")!=="previous";
   const [legacy,setLegacy]=useState(params.get("view")==="previous");
   const [companion,setCompanion]=useState(profile.character);

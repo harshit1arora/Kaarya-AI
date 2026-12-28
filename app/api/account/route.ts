@@ -5,6 +5,7 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from "crypto";
 import { promisify } from "util";
 import { NextResponse } from "next/server";
 
+import { sign } from "@/lib/session-token";
 import { startSession } from "@/lib/account";
 
 const derive = promisify(scrypt);
@@ -19,8 +20,7 @@ export async function POST(req: Request) {
   const redirect = (path: string) =>
     NextResponse.redirect(new URL(path, req.url), 303);
   if (data.get("mode") === "guest") {
-    if (process.env.NODE_ENV === "production" && process.env.KARYA_DEMO_MODE !== "true")
-      return new Response(null, { status: 403 });
+    if (process.env.KARYA_DEMO_MODE === "false") return redirect("/login");
     // Only trust platform-supplied network identity on Vercel. For direct
     // development requests use a browser bucket and cap aggregate creation.
     const ip=process.env.VERCEL==="1" ? req.headers.get("x-real-ip") : null;
@@ -33,39 +33,21 @@ export async function POST(req: Request) {
       if (!ip) response.cookies.set("guest_limit",token,{httpOnly:true,sameSite:"lax",maxAge:3600,path:"/api/account"});
       return response;
     }
-    // One-tap demo access: a private, random workspace with a ready profile.
+    // Both entry points must collect a profession before choosing a task.
     try {
-      const id = randomBytes(32).toString("hex");
-      if (data.get("start") === "setup") {
-        await startSession(id, "Guest worker");
-        return guestRedirect("/setup");
-      }
-      await put(
-        "profiles/" + id + ".json",
-        JSON.stringify({
-          profession: "Maintenance technician", ageBand:"Prefer not to say", character:"Mira",voice:"Zira",
-          language: "Hindi",
-          input: "Speak a note",
-          guidance: "Guide me step by step",
-          displayName: "Guest worker",
-        }),
-        { access: "private", addRandomSuffix: false, allowOverwrite: true },
-      );
-      await startSession(id, "Guest worker");
-      return guestRedirect("/app/copilot");
+      await startSession(randomBytes(32).toString("hex"), "Guest worker", undefined, true);
+      return guestRedirect("/setup");
     } catch {
       return redirect("/login?error=service");
     }
   }
-  if (process.env.NODE_ENV === "production" && process.env.KARYA_AUTH_MODE !== "legacy")
-    return new Response(null, { status: 403 });
   const signup = data.get("mode") === "signup";
   const email = String(data.get("email") || "")
     .trim()
     .toLowerCase();
   const password = String(data.get("password") || "");
   const name = String(data.get("name") || "").trim();
-  const prefix = "/login?mode=" + (signup ? "signup" : "login") + "&error=";
+  const prefix = "/login?mode=" + (signup ? "signup" : data.get("mode")==="admin" ? "admin" : "login") + "&error=";
   if (
     !/^\S+@\S+\.\S+$/.test(email) ||
     email.length > 254 ||
@@ -79,6 +61,20 @@ export async function POST(req: Request) {
   const path = "accounts/" + id + ".json";
   let error = "";
   try {
+    // Keep the manager identity stable across credential rotations. Never use
+    // a self-registered account or a client-provided role to grant admin access.
+    if (email === "team-admin@kaarya.test") return redirect(prefix + "credentials");
+    const admin = process.env.KAARYA_ADMIN_VERIFIER;
+    if (email === "admin@kaarya.test" && (admin || process.env.NODE_ENV === "production")) {
+      const [salt, verifier, extra] = (admin || "").split(":");
+      if (signup || data.get("mode") !== "admin" || extra !== undefined ||
+          !/^[0-9a-f]{32}$/.test(salt) || !/^[0-9a-f]{128}$/.test(verifier || ""))
+        return redirect(prefix + "credentials");
+      const actual = (await derive(password, salt, 64)) as Buffer;
+      if (!timingSafeEqual(actual, Buffer.from(verifier, "hex"))) return redirect(prefix + "credentials");
+      await startSession(sign("team-admin-id"), "Team Manager", undefined, false, email, true);
+      return redirect("/admin");
+    }
     const result = await get(path, { access: "private", useCache: false });
     if (signup) {
       if (result) error = "exists";
@@ -98,7 +94,7 @@ export async function POST(req: Request) {
           if (await get(path,{access:"private",useCache:false})) return redirect(prefix+"exists");
           throw err;
         }
-        await startSession(id, name);
+        await startSession(id, name, undefined, false, email);
       }
     } else {
       const record = result?.stream
@@ -106,12 +102,12 @@ export async function POST(req: Request) {
         : null;
       const hash = (await derive(password, record?.salt || id, 64)) as Buffer;
       if (record && timingSafeEqual(hash, Buffer.from(record.hash, "hex")))
-        await startSession(id, record.name);
+        await startSession(id, record.name, undefined, false, email);
       else error = "credentials";
     }
   } catch {
     error = "service";
   }
   if (error) return redirect(prefix + error);
-  return redirect("/app");
+  return redirect(process.env.NEXT_PUBLIC_BACKEND_URL ? "/admin" : "/app");
 }

@@ -1,9 +1,9 @@
 import { sharedAllowed, tooLarge } from "@/lib/limits";
+import { sameOriginMutation } from "@/lib/security";
 import { currentWorker } from "@/lib/account";
 import { NextResponse } from "next/server";
 import { understand } from "@/lib/server/understand";
 import { getStep } from "@/lib/taskpack";
-import { sameOriginMutation } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,7 +13,7 @@ export const maxDuration = 30;
 export async function POST(req: Request) {
   const user=await currentWorker();
   if (!user) return NextResponse.json({ error: "Login required" }, { status: 401 });
-  if (!sameOriginMutation(req)) return new Response(null,{status:403});
+  if (!sameOriginMutation(req)) return new Response(null, { status: 403 });
   if (!await sharedAllowed("voice/understand:"+user.id,60))return new Response(null,{status:429});
   if (tooLarge(req,24000))return new Response(null,{status:413});
   const t0 = Date.now();

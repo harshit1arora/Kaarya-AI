@@ -45,7 +45,16 @@ with sync_playwright() as pw:
         page.locator("#account-password").fill("short")
         assert not page.locator("#account-password").evaluate("el=>el.validity.valid")
         press("Try it now as a guest")
-        page.wait_for_url(url+"/app/copilot")
+        page.wait_for_url(url+"/setup")
+        page.wait_for_function("document.documentElement.dataset.largeText !== undefined")
+        press("Maintenance technician")
+        press("Continue")
+        press("Prefer not to say")
+        press("Continue")
+        for group in ("character","voice","guidance"):
+            page.locator("."+group+" button").first.click()
+            press("Open my workspace" if group=="guidance" else "Continue")
+        page.locator(".role-intro").wait_for()
         page.goto(url+"/app/profile")
         role=page.locator(".profileRow").first
         role.wait_for()

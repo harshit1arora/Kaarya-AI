@@ -15,8 +15,9 @@
   </style>
 </head>
 <body>
-  <h1>KAARYA AI · Expert dossier</h1>
-  <p class="muted">{{ status }} · Generated {{ dossier.generatedAt }} · Audit head {{ dossier.auditHead }}</p>
+  {% set manager = dossier.task.managerName %}
+  <h1>KAARYA AI · {{ 'Task report' if manager else 'Expert dossier' }}</h1>
+  <p class="muted">{{ status }} · Generated {{ dossier.generatedAt|when }} · Audit head {{ dossier.auditHead }}</p>
   <div class="card">
     <strong>{{ dossier.task.title }}</strong><br>
     {{ dossier.task.code }} · {{ dossier.task.site }} · {{ dossier.task.location }}<br>
@@ -26,24 +27,30 @@
   <h2>Observations and proof</h2>
   <table><thead><tr><th>Field</th><th>Value</th><th>State</th><th>Evidence ID</th></tr></thead><tbody>
     {% for id, field in dossier.task.fields.items() %}
-    <tr><td>{{ id }}</td><td>{{ field.value if field.value is not none else 'Unresolved' }} {{ field.unit or '' }}</td>
-      <td>{{ field.state }}</td><td>{{ field.evidenceId or 'None' }}</td></tr>
+    <tr><td>{{ label('fields', id) }}</td><td>{{ field|value }}</td>
+      <td>{{ field.state }}</td><td>{{ field.evidenceId or 'Derived / none' }}</td></tr>
     {% endfor %}
+    {% for c in dossier.task.calculations %}<tr><td>{{ c.label }}</td><td>{{ 'Not available' if c.value is none else c.value }}</td><td>calculated</td><td>Derived / none</td></tr>{% endfor %}
   </tbody></table>
   <h2>Evidence register</h2>
   <table><thead><tr><th>ID</th><th>Type</th><th>Step</th><th>Quality</th><th>SHA-256</th></tr></thead><tbody>
-    {% for e in dossier.task.evidence %}<tr><td>{{ e.id }}</td><td>{{ e.type }}</td><td>{{ e.stepId }}</td><td>{{ e.quality }}</td><td>{{ e.sha256 or 'Text note' }}</td></tr>{% endfor %}
+    {% for e in dossier.task.evidence %}<tr><td>{{ e.id }}</td><td>{{ e.type }}</td><td>{{ label('steps', e.stepId) }}</td><td>{{ e.quality }}</td><td>{{ e.sha256 or 'Text note' }}</td></tr>{% endfor %}
   </tbody></table>
   <h2>Validation and open questions</h2>
+  {% if not dossier.task.escalations and dossier.task.validation|rejectattr('result', 'equalto', 'pass')|list|length == 0 %}
+  <p>All checks passed. No open questions.</p>
+  {% endif %}
   {% for rule in dossier.task.validation if rule.result != 'pass' %}
   <p><strong>{{ rule.result|upper }} · {{ rule.ruleId }}</strong> — {{ rule.reason }}</p>
   {% endfor %}
   {% for e in dossier.task.escalations %}<p><strong>Escalation:</strong> {{ e.workerRequest }} · {{ e.status }}</p>{% endfor %}
-  <h2>Expert review</h2>
+  <h2>{{ 'Manager review' if manager else 'Expert review' }}</h2>
+  {% if manager %}<p>Approval covers the task record only. Professional questions require separate assessment.</p>{% endif %}
   {% if dossier.task.reviewer.signedAt %}
-    <p>{{ dossier.task.reviewer.name }} · {{ dossier.task.reviewer.qualification }} · {{ dossier.task.reviewer.signedAt }}</p>
-    <p>{{ dossier.task.reviewer.conclusion }}</p>
-    <p class="muted">{{ dossier.task.reviewer.remarks }}</p>
+    <p>{{ [dossier.task.reviewer.name, dossier.task.reviewer.qualification, dossier.task.reviewer.signedAt|when]|select|join(' · ') }}</p>
+    {% if dossier.task.reviewer.conclusion %}<p>{{ dossier.task.reviewer.conclusion }}</p>{% endif %}
+    {% if dossier.task.reviewer.remarks %}<p class="muted">{{ dossier.task.reviewer.remarks }}</p>{% endif %}
+  {% elif manager %}<p>Awaiting {{ manager }}.</p>
   {% else %}<p>Awaiting a qualified reviewer. No professional conclusion has been made by the copilot.</p>{% endif %}
 </body>
 </html>

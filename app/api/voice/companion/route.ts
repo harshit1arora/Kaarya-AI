@@ -1,7 +1,7 @@
 import { currentWorker } from "@/lib/account";
 import { sharedAllowed, tooLarge } from "@/lib/limits";
-import { sarvamKey, chatJson } from "@/lib/server/sarvam";
 import { sameOriginMutation } from "@/lib/security";
+import { sarvamKey, chatJson } from "@/lib/server/sarvam";
 import {
   requestSchema,
   contextFor,
@@ -14,7 +14,7 @@ export const runtime = "nodejs";
 export async function POST(req: Request) {
   const worker = await currentWorker();
   if (!worker) return new Response(null, { status: 401 });
-  if (!sameOriginMutation(req)) return new Response(null,{status:403});
+  if (!sameOriginMutation(req)) return new Response(null, { status: 403 });
   if (!await sharedAllowed("companion:" + worker.id, 40))
     return new Response(null, { status: 429 });
   if (tooLarge(req, 12000)) return new Response(null, { status: 413 });

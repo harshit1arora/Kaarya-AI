@@ -18,12 +18,11 @@ export default async function Login(props: {
   searchParams: Promise<{ mode?: string; error?: string }>;
 }) {
   const searchParams = await props.searchParams;
-  if (await currentWorker()) redirect("/app");
+  const staff = searchParams.mode === "admin";
+  if (await currentWorker()) redirect(process.env.NEXT_PUBLIC_BACKEND_URL ? "/admin" : "/app");
   const signup = searchParams.mode === "signup";
-  const mode = signup ? "signup" : "login";
+  const mode = signup ? "signup" : staff ? "admin" : "login";
   const google = process.env.GOOGLE_CLIENT_ID?.trim();
-  const localAuth = process.env.NODE_ENV !== "production" || process.env.KARYA_AUTH_MODE === "legacy";
-  const guest = process.env.NODE_ENV !== "production" || process.env.KARYA_DEMO_MODE === "true";
   return (
     <main className="space-shell ka-access">
       <header className="space-header">
@@ -41,10 +40,11 @@ export default async function Login(props: {
       <div className="ka-gate">
         <AccessPortrait />
         <section className="ka-login">
-          {localAuth && <nav aria-label="Account access">
+          <nav aria-label="Account access">
             {[
               ["login", "Log in"],
               ["signup", "Sign up"],
+              ...(process.env.NEXT_PUBLIC_BACKEND_URL ? [["admin","Admin"]] : []),
             ].map(([id, label]) => (
               <Link
                 key={id}
@@ -54,12 +54,12 @@ export default async function Login(props: {
                 {label}
               </Link>
             ))}
-          </nav>}
-          <h1>{signup ? "Create your account" : "Welcome back"}</h1>
+          </nav>
+          <h1>{signup ? "Create your account" : staff ? "Team console" : "Welcome back"}</h1>
           <p>
             {signup
               ? "Choose your profession and companion next."
-              : "Log in to continue your work."}
+              : staff ? "Assign work and check your team’s submissions." : "Log in to continue your work."}
           </p>
           {searchParams.error && (
             <p role="alert">
@@ -73,10 +73,10 @@ export default async function Login(props: {
               <div className="ka-google">
                 <GoogleSignIn id={google} />
               </div>
-              {localAuth && <div className="ka-divider">or use email</div>}
+              <div className="ka-divider">or use email</div>
             </>
           )}
-          {localAuth && <form action="/api/account" method="post" key={mode}>
+          <form action="/api/account" method="post" key={mode}>
             <input type="hidden" name="mode" value={mode} />
             {signup && (
               <label>
@@ -101,11 +101,11 @@ export default async function Login(props: {
             </label>
             <PasswordField signup={signup} />
             <button className="space-action">
-              {signup ? "Create account" : "Log in"}
+              {signup ? "Create account" : staff ? "Open console" : "Log in"}
               <ArrowRight size={18} />
             </button>
-          </form>}
-          {guest && <form action="/api/account" method="post" className="ka-guest">
+          </form>
+          {!staff && process.env.KARYA_DEMO_MODE !== "false" && <form action="/api/account" method="post" className="ka-guest">
             <input type="hidden" name="mode" value="guest" />
             <button>
               Try it now as a guest <ArrowRight size={16} />

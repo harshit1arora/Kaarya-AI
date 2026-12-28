@@ -205,8 +205,8 @@ export function compilePack(raw: unknown): Pack {
 const registered=registry.map(compilePack);
 const practices=new Map(Object.values(practiceByRole).map(spec=>[spec.id,compilePack(spec)]));
 export const organizerPacks = [...registered,...practices.values()];
-export function practiceFor(role:string){
- return registered.find(pack=>!pack.synthetic) ?? practices.get(practiceByRole[professionOf(role)].id)!;
+export function practiceFor(role:string, guest = false){
+ return (guest ? undefined : registered.find(pack=>!pack.synthetic)) ?? practices.get(practiceByRole[professionOf(role)].id)!;
 }
 if (new Set(organizerPacks.map((p) => p.id)).size !== organizerPacks.length)
   throw Error("Duplicate organizer pack version");
@@ -253,13 +253,36 @@ export function slots(f: Input) {
     })),
   );
 }
+const escapePattern = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/**
+ * Drops a spoken lead-in that only repeats the field name: "The fixture tag is B12." gives "B12".
+ * Anything else, including a negated answer, is returned as the worker said it.
+ */
+export function answerOnly(raw: string, label: string): string {
+  const said = raw.trim();
+  const words = label.trim().split(/\s+/);
+  const lead = (name: string, link: string) =>
+    said.match(new RegExp("^(?:(?:the|my|this|our) )?" + name + link + "(.+)$", "iu"))?.[1];
+  const full = words.map(escapePattern).join("\\s+");
+  const link = "(?:\\s+(?:is|are|है|hai)\\s+|\\s*[:=]\\s*)";
+  const tidy = (s: string) => s.trim().replace(/[.।]+$/, "").replace(/\s+(?:है|hai)$/iu, "").trim();
+  const plain = (s: string) => (s && !/^(?:not|no|never|नहीं)(?:\s|$)/iu.test(s) && !/(?:नहीं|nahi|nahin)$/iu.test(s) ? s : "");
+  const stated = plain(tidy(lead(full, link) ?? ""));
+  if (stated) return stated;
+  // Shorter openings such as "tag B12" or "it's B12" count only before a single code.
+  const last = escapePattern(words[words.length - 1]);
+  const code = tidy(lead("(?:" + full + "|" + last + "|it|that)", "(?:" + link + "|['’]s\\s+|\\s+)") ?? "");
+  return /^(?=.*\d)[\p{L}\d][\p{L}\d/_-]*$/u.test(code) ? code : said;
+}
+/** `answer` is the value kept from `raw`; the note always keeps the worker's full words. */
 export function recordField(
   t: Task,
   f: Input,
   stepId: string,
   raw: string,
+  answer = raw,
 ): Task {
-  const value = raw.trim(),
+  const value = answer.trim(),
     fields = { ...t.fields },
     note = f.id + ":note";
   const evidence = t.evidence.filter((e) => e.id !== note);
@@ -378,7 +401,8 @@ export function inspect(p: Pack, t: Task) {
             v > (f.max ?? Infinity) ||
             (f.integer && !Number.isSafeInteger(v))
           : typeof v !== "string" ||
-            v !== note.transcript.trim() ||
+            (v !== note.transcript.trim() &&
+              (f.type !== "text" || v !== answerOnly(note.transcript, f.label))) ||
             !v.trim() ||
             (f.choices && !f.choices.includes(v)))
       ) {

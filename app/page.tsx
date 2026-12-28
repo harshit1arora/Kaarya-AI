@@ -7,7 +7,7 @@ export default async function Home() {
       <div id="page-top" tabIndex={-1} />
       <FloatingNav />
       <main className="public-home">
-        <CompanionPreview guestEnabled={process.env.NODE_ENV !== "production" || process.env.KARYA_DEMO_MODE === "true"} />
+        <CompanionPreview guestEnabled={process.env.KARYA_DEMO_MODE !== "false"} />
         <ProductGuide />
       </main>
     </>

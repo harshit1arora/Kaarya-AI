@@ -8,7 +8,7 @@ function directory() {
   return process.env.NODE_ENV === "development" ? process.env.KAARYA_LOCAL_DATA : undefined;
 }
 function filename(root: string, key: string) {
-  if (!/^(?:profiles|accounts|sessions|reports\/[a-f0-9]{64})\/[a-zA-Z0-9_-]{1,100}\.json$/.test(key))
+  if (!/^(?:profiles|accounts|(?:practice-)?reports\/[a-f0-9]{64})\/[a-zA-Z0-9_-]{1,100}\.json$/.test(key))
     throw new Error("Invalid local record");
   return join(root,key.replaceAll("/","."));
 }
@@ -44,7 +44,7 @@ export async function list(options:{prefix:string;cursor?:string;limit:number}) 
   const root=directory();
   if(!root) return blob.list(options);
   mkdirSync(root,{recursive:true,mode:0o700});
-  const keys=readdirSync(root).filter(f=>/^reports\.[a-f0-9]{64}\.[\w-]+\.json$/.test(f))
+  const keys=readdirSync(root).filter(f=>/^(?:practice-)?reports\.[a-f0-9]{64}\.[\w-]+\.json$/.test(f))
     .map(f=>f.replace(".","/").replace(".","/"))
     .filter(k=>k.startsWith(options.prefix)&&k>(options.cursor??"")).sort();
   const blobs=keys.slice(0,options.limit).map(pathname=>({pathname,etag:read(filename(root,pathname))?.etag}));
