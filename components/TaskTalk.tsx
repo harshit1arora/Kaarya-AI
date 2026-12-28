@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useContext } from "react";
 import { GuestPractice, WorkProfile } from "./WorkProfile";
-import { stage, turn, type Cursor } from "@/lib/task-talk";
+import { amount, stage, turn, type Cursor } from "@/lib/task-talk";
 import {ReportBook} from "./ReportBook";
 import {VoiceRoom,RoomInput} from "./VoiceRoom";
 import {MessageCircle,FileText,Paperclip} from "lucide-react";
@@ -50,7 +50,7 @@ export function TaskTalk({
   const profile=useContext(WorkProfile);
   const ready = useAppStore((s) => s.liveApi);
   const [name,setName]=useState(initialName);
-  const [cloud, setCloud] = useSessionVoice(ready);
+  const [cloud, setCloud, unasked] = useSessionVoice(ready);
   const thinking = useRef<AbortController | null>(null);
   const [c, move] = useState<Cursor>({ index: 0 }),
     [text, write] = useState(""),
@@ -63,6 +63,9 @@ export function TaskTalk({
     [reply, set] = useState({ text: "" });
   const { step, done, closed, field, slot, prompt: taskPrompt } = stage(p, t, c);
   const prompt = guest && closed ? "Practice report submitted. It stays in this guest workspace." : taskPrompt;
+
+  // Voice needs consent, so ask on the task itself instead of only in settings.
+  const offer = unasked && !closed;
 
   const [panel,show]=useState<"report"|"chat"|"evidence"|null>(null);
   const check=inspect(p,t);
@@ -138,7 +141,7 @@ export function TaskTalk({
     end.current?.scrollIntoView({ block: "nearest" });
   }, [lines,panel]);
   useEffect(() => {
-    if (muted || !reply.text) return;
+    if (muted || offer || !reply.text) return;
     const controller = new AbortController();
     speech.current = controller;
     async function play() {
@@ -208,7 +211,7 @@ export function TaskTalk({
     }
     void play();
     return stop;
-  }, [reply, muted, cloud]);
+  }, [reply, muted, cloud, offer]);
   useEffect(() => {
     mic.current?.update(speaking, !working && !busy && !closed);
     if (closed) off();
@@ -316,6 +319,10 @@ export function TaskTalk({
       off();
       return;
     }
+    if (offer) {
+      tell("Choose Use voice or Type instead first.");
+      return;
+    }
     wait(true);
     tell("");
     stop();
@@ -413,7 +420,7 @@ export function TaskTalk({
       <Link prefetch={false} href="/app/profile">Profile and preferences</Link>
     </>}
     caption={issue||reply.text||prompt}
-    notice={<div className="room-notices">{notice&&notice!==reply.text&&<p>{notice}</p>}{!online&&!busy&&!closed&&!notice&&<p>Draft only. Refresh to reconnect before submitting.</p>}{error&&!(muted&&error.startsWith("Audio unavailable"))&&<p role="status">{error}</p>}</div>}
+    notice={<div className="room-notices">{notice&&notice!==reply.text&&<p>{notice}</p>}{!online&&!busy&&!closed&&!notice&&<p>Draft only. Refresh to reconnect before submitting.</p>}{error&&!((muted||offer)&&error.startsWith("Audio unavailable"))&&<p role="status">{error}</p>}</div>}
     panelTitle={panelTitle} closePanel={()=>show(null)}
     tools={<>
       <button aria-pressed={panel==="chat"} onClick={()=>show(panel==="chat"?null:"chat")}><MessageCircle/>Chat</button>
@@ -435,12 +442,19 @@ export function TaskTalk({
         <Link prefetch={false} href="/app">Back to dashboard →</Link>
       </div>}
       {panel==="report"&&<>
-            {check.calculations.map(x=><article key={x.id}>{x.label} · {x.value??"Pending"} {x.unit}</article>)}
+            {check.calculations.map(x=><article key={x.id}>{x.label} · {x.value===null||x.value===undefined?"Pending":amount(x.value,x.unit)}</article>)}
             {check.alerts.map(a=><p key={a.ruleId}>For expert review · {a.reason}</p>)}
             {issue&&<p role="alert">{issue}</p>}
 
     </>}</ReportBook>}>
     {!closed&&<>
+    {offer&&<div className="room-consent" role="group" aria-label="Voice">
+      <p>{consentText}</p>
+      <div className="room-options">
+        <button disabled={busy||working} onClick={()=>{tell("");setCloud(true)}}>Use voice</button>
+        <button disabled={busy||working} onClick={()=>{tell("");mute(true);setCloud(false)}}>Type instead</button>
+      </div>
+    </div>}
     <div className="room-options">
       {t.changeRequest&&!done&&panel!=="report"&&<button disabled={busy||working} onClick={()=>show("report")}>Review requested changes</button>}
       {(!done||panel!=="report")&&choices}

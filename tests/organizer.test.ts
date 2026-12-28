@@ -216,7 +216,7 @@ test("minimum media counts require independent sources", () => {
   assert.equal(organizerIssue(pack, t), null);
 });
 
-import { stage, turn } from "../lib/task-talk";
+import { amount, stage, turn } from "../lib/task-talk";
 test("conversation cannot bypass step order or required slip", () => {
   const t = newAssignment(p),
     c = { index: 0 };
@@ -256,4 +256,14 @@ test("submission requires an explicit request and immediate confirmation", () =>
     !turn(p, { ...t, state: "Expert Review" }, pending, "confirm submission")
       .submit,
   );
+});
+
+test("the report readback has clean punctuation and singular units", () => {
+  assert.equal(amount(1, "boxes"), "1 box");
+  assert.equal(amount(12, "boxes"), "12 boxes");
+  assert.equal(amount(1, "kWh"), "1 kWh");
+  assert.equal(amount("Intact"), "Intact");
+  const spoken = stage(p, completed(), { index: 0 }).prompt;
+  assert.doesNotMatch(spoken, / \.|\.\.|undefined|null/);
+  assert.match(spoken, /field name\.$/);
 });
