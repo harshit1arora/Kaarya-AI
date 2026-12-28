@@ -44,7 +44,8 @@ def pack_for(db: Session, task: Task) -> TaskPackSpec:
 def get_task(db: Session, task_id: str, user: Profile, *, write: bool = False) -> Task:
     query = select(Task).where(Task.id == task_id)
     if write:
-        query = query.with_for_update()
+        # Someone may have changed the row while this request waited for the lock.
+        query = query.with_for_update().execution_options(populate_existing=True)
     task = db.scalar(query)
     if not task:
         raise HTTPException(404, "Task not found")
@@ -77,6 +78,13 @@ def mutation(db: Session, task: Task, user: Profile, key: str | None, version: i
     db.add(MutationReceipt(task_id=task.id, actor_id=user.user_id, key=key,
                            request_hash=request_hash, task_version=task.version + 1))
     return True
+
+
+def already_applied(db: Session, task: Task, user: Profile, key: str | None, payload: object) -> bool:
+    """A decision locks the task, so recognise a retry of one whose reply was lost before checking the lock."""
+    return bool(key) and db.scalar(select(MutationReceipt.key).where(
+        MutationReceipt.task_id == task.id, MutationReceipt.actor_id == user.user_id, MutationReceipt.key == key
+    )) is not None and not mutation(db, task, user, key, task.version, payload)
 
 
 def audit(db: Session, task: Task, actor: Profile | str, action: str, detail: dict) -> None:

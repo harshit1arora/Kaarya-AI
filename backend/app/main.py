@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadF
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import processing, storage, voice
@@ -18,7 +19,7 @@ from .db import get_db, utcnow
 from .models import Candidate, Conflict, Dossier, Escalation, Evidence, Message, Profile, Review, Task, TaskPack
 from .rules import authority_request, evaluate, field_by_id, ready_for_review, step_digest, correction_request
 from .schemas import CandidateChoice, CandidateIn, EscalationIn, ReviewIn, TaskCreate, TaskPackSpec, TurnIn, UserRoleIn
-from .service import add_candidate, audit, dossier_content, finish, get_task, iso, mutation, pack_for, task_view, uid
+from .service import add_candidate, already_applied, audit, dossier_content, finish, get_task, iso, mutation, pack_for, task_view, uid
 
 
 app = FastAPI(title="KAARYA AI backend", version="1.0.0")
@@ -111,7 +112,12 @@ def create_task(body: TaskCreate, db: Session = Depends(get_db), user: Profile =
         raise HTTPException(422, "Assignee must be an enrolled worker")
     if body.reviewerId is not None and (not reviewer or reviewer.role != "reviewer" or not reviewer.qualification):
         raise HTTPException(422, "Reviewer must have an enrolled qualification")
-    if db.scalar(select(Task).where(Task.code == body.code)):
+    existing = db.scalar(select(Task).where(Task.code == body.code))
+    if existing:
+        # The manager's screen keeps its code when a reply is lost, so trying again must not fail or assign twice.
+        if (existing.title, existing.pack_id, existing.pack_version, existing.assignee_id, existing.reviewer_id) == (
+                body.title, body.packId, body.packVersion, body.assigneeId, reviewer.user_id):
+            return task_view(db, existing)
         raise HTTPException(409, "Task code already exists")
     pack = TaskPackSpec.model_validate(pack_row.spec)
     steps = sorted(pack.steps, key=lambda s: s.order)
@@ -120,7 +126,10 @@ def create_task(body: TaskCreate, db: Session = Depends(get_db), user: Profile =
                 location=body.location, priority=body.priority, due_at=body.dueAt, current_step_id=steps[0].id,
                 step_status={s.id: "not-started" for s in steps}, synthetic=pack.synthetic)
     db.add(task)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        raise HTTPException(409, "Task code already exists") from None
     audit(db, task, user, "Task assigned", {"assigneeId": assignee.user_id,
                                             "reviewerId": reviewer.user_id, "packVersion": pack.version})
     db.commit()
@@ -180,6 +189,7 @@ async def upload_evidence(task_id: str, step_id: str = Form(...), type: str = Fo
                "form": ("application/pdf", "image/jpeg", "image/png", "image/webp")}
     if mime not in allowed[type]:
         raise HTTPException(415, "Unsupported media type")
+    label = label.strip()[:240] or "Evidence"
     key, version = _headers(idempotency_key, if_match)
     digest = hashlib.sha256(content).hexdigest()
     payload = {"step": step_id, "type": type, "label": label, "sha256": digest, "supersedes": supersedes}
@@ -199,6 +209,8 @@ async def upload_evidence(task_id: str, step_id: str = Form(...), type: str = Fo
     elif type == "audio":
         metrics = processing.audio_quality(content)
         quality = metrics["verdict"]
+    elif not processing.pdf_opens(content):
+        quality = "unreadable"
     evidence_id = uid("E")
     ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "audio/webm": "webm",
            "audio/wav": "wav", "audio/mpeg": "mp3", "audio/mp4": "m4a", "application/pdf": "pdf"}[mime]
@@ -215,7 +227,7 @@ async def upload_evidence(task_id: str, step_id: str = Form(...), type: str = Fo
     if old:
         old.superseded_by = evidence_id
     db.flush()
-    if (mime.startswith("image/") and quality == "good") or mime == "application/pdf":
+    if (mime.startswith("image/") and quality == "good") or (mime == "application/pdf" and quality != "unreadable"):
         try:
             evidence.provider_job_id = processing.vision_submit(content, mime, pack, step_id, evidence_id)
         except Exception:
@@ -530,6 +542,8 @@ def validation(task_id: str, db: Session = Depends(get_db), user: Profile = Depe
 @app.post("/api/v1/tasks/{task_id}/submit")
 def submit(task_id: str, idempotency_key: str | None = Header(default=None), if_match: str | None = Header(default=None),
            db: Session = Depends(get_db), user: Profile = Depends(require_role("worker"))):
+    if already_applied(db, task := get_task(db, task_id, user), user, idempotency_key, {"submit": True}):
+        return task_view(db, task)
     task = get_task(db, task_id, user, write=True)
     pack = pack_for(db, task)
     if not ready_for_review(task, pack):
@@ -558,21 +572,24 @@ def submit(task_id: str, idempotency_key: str | None = Header(default=None), if_
 def review(task_id: str, body: ReviewIn, idempotency_key: str | None = Header(default=None),
            if_match: str | None = Header(default=None), db: Session = Depends(get_db),
            user: Profile = Depends(require_role("admin", "reviewer"))):
+    body.remarks = body.remarks.strip()
+    body.conclusion = (body.conclusion or "").strip() or None
+    if body.decision == "return":
+        body.conclusion = None
+    if already_applied(db, task := get_task(db, task_id, user), user, idempotency_key, body.model_dump()):
+        return task_view(db, task)
     task = get_task(db, task_id, user, write=True)
     manager = user.role == "admin"
     if manager and task.reviewer_id != user.user_id:
         raise HTTPException(403, "Only the assigning manager can decide this submission")
     if task.state != "Expert Review":
-        raise HTTPException(409, "Task is not awaiting expert review")
-    body.remarks = body.remarks.strip()
-    body.conclusion = (body.conclusion or "").strip() or None
+        raise HTTPException(409, "This report already has a decision. Refresh to see the latest version.")
     detail = {"decision": body.decision, "qualification": user.qualification}
     if body.decision == "return":
         pack = pack_for(db, task)
         step_id = body.stepId or task.current_step_id
         if not body.remarks or not any(s.id == step_id for s in pack.steps):
             raise HTTPException(422, "Choose a valid step and explain the correction")
-        body.conclusion = None
         detail.update(stepId=step_id, baseline=step_digest(task, pack, step_id))
     if manager and body.decision == "sign_off":
         if body.conclusion:
