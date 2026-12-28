@@ -4,6 +4,7 @@ import hashlib
 import base64
 import json
 import math
+import re
 import uuid
 from datetime import datetime, timezone
 
@@ -100,6 +101,12 @@ def finish(db: Session, task: Task, *, increment: bool = True) -> None:
     db.commit()
 
 
+def same_text(a, b) -> bool:
+    """Speech writes "SW6A" for a label that shows "SW-6A". Codes split in different places still differ."""
+    parts = [re.split(r"[\s-]+", str(x).strip().casefold()) for x in (a, b)]
+    return parts[0] == parts[1] or (min(map(len, parts)) == 1 and "".join(parts[0]) == "".join(parts[1]))
+
+
 def add_candidate(db: Session, task: Task, field_id: str, evidence: Evidence, value,
                   unit: str | None, confidence: float | None, source_kind: str,
                   matched_text: str | None = None, extractor: str | None = None,
@@ -116,7 +123,7 @@ def add_candidate(db: Session, task: Task, field_id: str, evidence: Evidence, va
         try:
             differs = abs(float(other.value) - float(value)) > tolerance
         except (ValueError, TypeError):
-            differs = str(other.value).casefold() != str(value).casefold()
+            differs = not same_text(other.value, value)
         if differs and not any(set(c.candidate_ids) == {other.id, candidate.id} for c in task.conflicts):
             db.add(Conflict(id=uid("CF"), task_id=task.id, field_id=field_id,
                             candidate_ids=[other.id, candidate.id]))
