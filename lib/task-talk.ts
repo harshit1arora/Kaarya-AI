@@ -10,6 +10,11 @@ import type { Task } from "./types";
 import { command } from "./liveVoice";
 import { questionOrNegatedControl } from "./voice/phrases";
 import { detectEscalation } from "./nlu";
+const singular: Record<string, string> = { boxes: "box", packs: "pack", cones: "cone", packages: "package", batteries: "battery", hours: "hour" };
+export const amount = (value: unknown, unit = "") =>
+  `${value} ${Number(value) === 1 ? singular[unit] ?? unit : unit}`.trim();
+const sentences = (parts: string[]) =>
+  parts.map((part) => part.trim().replace(/[.।]+$/, "")).filter(Boolean).join(". ");
 export type Cursor = { index: number; pending?: boolean };
 export function stage(p: Pack, t: Task, c: Cursor) {
   const step = p.config.steps.find((s) => s.id === t.currentStepId)!;
@@ -26,12 +31,10 @@ export function stage(p: Pack, t: Task, c: Cursor) {
       .flatMap((s) =>
         s.fields.map((f) =>
           t.fields[f.id]
-            ? f.label + " " + t.fields[f.id].value + " " + (f.unit || "")
+            ? f.label + " " + amount(t.fields[f.id].value, f.unit)
             : "",
         ),
-      )
-      .filter(Boolean)
-      .join(". ");
+      );
   const prompt = closed
     ? t.state === "Reviewed"
       ? "Reviewed."
@@ -39,19 +42,18 @@ export function stage(p: Pack, t: Task, c: Cursor) {
     : done
       ? c.pending
         ? "Say confirm submission to send this report, or cancel."
-        : [
-            summary(true),
+        : sentences([
+            ...summary(true),
             ...check.calculations.map(
-              (x) => x.label + " " + x.value + " " + (x.unit || ""),
+              (x) => x.label + " " + amount(x.value ?? "pending", x.unit),
             ),
             ...check.alerts.map((x) => x.reason),
             organizerIssue(p, t) ||
               "Say submit report or edit followed by the field name.",
-          ]
-            .filter(Boolean)
-            .join(". ")
+          ]) + "."
+
       : !field
-        ? summary(false) +
+        ? sentences(summary(false)) +
           ". Say next to confirm this step, or edit followed by the field name."
         : slot
           ? "Attach " + slot.label + " before continuing."

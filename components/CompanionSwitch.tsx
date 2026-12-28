@@ -7,24 +7,24 @@ import "./companion-switch.css";
 const key = "kaarya:sarvam:" + workspaceId;
 // Both workspaces are mounted after client hydration. Storage is optional.
 export function useSessionVoice(ready: boolean) {
-  const [enabled, change] = useState(() => {
+  // "on" or "off" once the worker has chosen, otherwise null.
+  const [choice, change] = useState(() => {
     try {
-      return workspaceId !== "guest" && sessionStorage.getItem(key) === "on";
+      return workspaceId === "guest" ? null : sessionStorage.getItem(key);
     } catch {
-      return false;
+      return null;
     }
   });
   function toggle(next: boolean) {
-    change(next);
+    change(next ? "on" : "off");
     if (workspaceId === "guest") return;
     try {
-      if (next) sessionStorage.setItem(key, "on");
-      else sessionStorage.removeItem(key);
+      sessionStorage.setItem(key, next ? "on" : "off");
     } catch {
       /* Keep the in-memory choice. */
     }
   }
-  return [ready && enabled, toggle] as const;
+  return [ready && choice === "on", toggle, ready && !choice] as const;
 }
 
 export function CompanionSwitch({
