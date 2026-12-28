@@ -13,6 +13,7 @@ export default async function WorkerForm({
 }) {
   const worker = await currentWorker();
   if (!worker) redirect("/login");
+  if (worker.teamAccess) redirect("/admin");
   const home = process.env.NEXT_PUBLIC_BACKEND_URL && !worker.guest ? "/app/live" : "/app";
   const workerId = worker.id;
   const profile = await profileFor(worker.id);

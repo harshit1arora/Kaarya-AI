@@ -524,3 +524,9 @@ def test_manager_direct_approval_scope(client):
     assert approved.status_code == 200
     assert approved.json()["reviewer"]["conclusion"] is None
     assert approved.json()["escalations"][0]["status"] == "open"
+    # The deployed image prints this template; machines without Pango use the ReportLab layout.
+    from app.pdf import render_html
+    dossier = api.get("/api/v1/tasks/" + record["id"] + "/dossier.json").json()
+    html = render_html(dossier, "Reviewed")
+    assert "Manager review" in html and "Approval covers the task record only" in html
+    assert "Expert" not in html and "None" not in html and "Record checked" in html
