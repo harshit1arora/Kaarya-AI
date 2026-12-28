@@ -77,6 +77,20 @@ def send(page, action):
     assert answer.value.ok, f"{answer.value.status} {answer.value.url}: {answer.value.text()[:300]}"
 
 
+def lose_first_reply(page, pattern):
+    """The server saves the first change, but the phone never hears back."""
+    lost = []
+
+    def handle(route):
+        if route.request.method != "POST" or lost:
+            return route.continue_()
+        lost.append(route.request.url)
+        route.fetch()
+        route.abort()
+    page.route(pattern, handle)
+    return lost
+
+
 def fits(page, label):
     extra = page.evaluate("document.documentElement.scrollWidth - innerWidth")
     assert extra <= 1, f"{label} is {extra}px too wide"
@@ -126,7 +140,12 @@ def step(page, instruction, values, photo=None, note=None):
         send(page, lambda: page.locator(".voice-room input[type=file]").set_input_files(picture(page, photo)))
     else:
         page.get_by_placeholder("Speak or type an observation").fill(note)
-        send(page, lambda: click(page, "Record note"))
+        # Written without a connection, sent when it returns.
+        page.context.set_offline(True)
+        click(page, "Record note")
+        expect(page.get_by_text("Saved on this device")).to_be_visible()
+        send(page, lambda: page.context.set_offline(False))
+        expect(page.get_by_text("Your saved work has been sent")).to_be_visible()
     click(page, "Check evidence")
     for label, value in values.items():
         answer(page, label, value)
@@ -197,7 +216,9 @@ def journey(browser, worker_width, manager_width):
         # Arrives without a reload.
         expect(worker.locator(".role-intro")).to_contain_text(title, timeout=45000)
         worker.locator(".role-intro .space-action").click()
+        lost = lose_first_reply(worker, API + "/**/evidence")
         step(worker, "Photograph the carton label", {"Model code": "SW-6A"}, photo="Model code: SW-6A")
+        assert len(lost) == 1  # the count of two photos below shows the retry did not save it twice
         step(worker, "Photograph the packing slip", {"Listed boxes": "24"}, photo="Listed boxes: 24")
         step(worker, "Say how many boxes", {"Boxes received": "22", "Packaging": "Intact"}, note="Boxes received: 22")
         expect(worker.locator(".rb-book")).to_contain_text(re.compile(r"Count minus record\s*-2"))
