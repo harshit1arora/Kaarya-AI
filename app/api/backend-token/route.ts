@@ -7,6 +7,7 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request) {
   const worker = await currentWorker();
   if (!worker) return NextResponse.json({ error: "Sign in required" }, { status: 401 });
+  if (worker.guest) return NextResponse.json({ error: "Practice accounts cannot access live assignments" }, { status: 403 });
   if (req.headers.get("x-workspace") !== worker.id)
     return NextResponse.json({ error: "Account changed. Reload this page." }, { status: 403 });
   const secret = process.env.KAARYA_BRIDGE_SECRET || "";

@@ -111,7 +111,7 @@ const examples: Record<
       "The handover sheet lists ten packages. The worker reported nine. Flag the difference for review.",
   },
 };
-export function CompanionPreview() {
+export function CompanionPreview({guestEnabled = true}: {guestEnabled?: boolean}) {
   const [role, pick] = useState<Profession>("Doctor");
   const [person, choose] = useState<"Mira" | "Arin">("Mira");
   const mouth = useRef({ open: 0, round: 0 });
@@ -149,19 +149,19 @@ export function CompanionPreview() {
               review.
             </p>
             <div className="try-actions">
-              <form action="/api/account" method="post" onSubmit={remember}>
+              {guestEnabled && <form action="/api/account" method="post" onSubmit={remember}>
                 <input type="hidden" name="mode" value="guest" />
                 <input type="hidden" name="start" value="setup" />
                 <button>
                   Try {person} <ArrowRight size={19} />
                 </button>
-              </form>
+              </form>}
               <a href="#demo">
                 <CirclePlay size={20} /> Watch demo
               </a>
             </div>
             <small>
-              No sign-up needed &middot; Hindi, English &amp; Hinglish
+              {guestEnabled ? "No sign-up needed" : "Sign in to begin"} &middot; Hindi, English &amp; Hinglish
             </small>
           </div>
           <div className="model-studio">

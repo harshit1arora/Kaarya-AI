@@ -16,6 +16,7 @@ type Candidate = { id: string; evidenceId: string; value: string | number; statu
 type UserSummary = { id: string; name: string; email?: string; role: "worker" | "reviewer" | "admin"; qualification?: string };
 
 function message(error: unknown): string {
+  if (error instanceof Error && error.name === "TimeoutError") return "The assignment server took too long to respond. Please try again.";
   return error instanceof Error ? error.message : String(error);
 }
 
@@ -399,7 +400,9 @@ export default function LiveWorkspace() {
         {error && <div role="alert" className="alert alert-error break-all">{error}</div>}
         {notice && <div role="status" className="alert alert-info">{notice}</div>}
 
-        {configured() && !identity && !error && <p className="text-sm opacity-70">Loading your assignments...</p>}
+        {configured() && !identity && (error
+            ? <button className="btn" onClick={refreshList}>Retry loading assignments</button>
+            : <p role="status" className="text-sm opacity-70">Loading your assignments... The first connection can take a minute.</p>)}
 
         </>}
           {identity?.role==="worker" && <WorkerGuide room={room} profile={profile} task={task} pack={pack} recording={recording} busy={busy || switching} report={!!showReport}

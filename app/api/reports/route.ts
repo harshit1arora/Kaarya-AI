@@ -37,7 +37,8 @@ async function read(path: string) {
 export async function GET(req: Request) {
   const user = await currentWorker();
   if (!user) return json({}, 401);
-  if (process.env.NEXT_PUBLIC_BACKEND_URL) return json({error:"Reports now live in the connected backend."},410);
+  const root = user.guest ? "practice-reports/" : "reports/";
+  if (!user.guest && process.env.NEXT_PUBLIC_BACKEND_URL) return json({error:"Reports now live in the connected backend."},410);
   if (req.headers.get("x-workspace") !== user.id)
     return json({ error: "Account changed. Reload this page." }, 403);
   const queue = new URL(req.url).searchParams.get("queue") === "1";
@@ -47,7 +48,7 @@ export async function GET(req: Request) {
   if (id !== null) {
     // Worker lookups are always scoped to the authenticated account.
     if (queue || !validId(id)) return json({}, 400);
-    const row = await read("reports/" + user.id + "/" + id + ".json");
+    const row = await read(root + user.id + "/" + id + ".json");
     if (!row) return json({ task: null });
     const { owner, task } = row.record;
     if (owner !== user.id || task.id !== id || !parseReport(task)) return json({}, 422);
@@ -59,7 +60,7 @@ export async function GET(req: Request) {
   }
   const cursor = params.get("cursor") || undefined;
   const page = await list({
-    prefix: queue ? "reports/" : "reports/" + user.id + "/",
+    prefix: queue ? "reports/" : root + user.id + "/",
     cursor,
     limit: 1,
   });
@@ -68,7 +69,7 @@ export async function GET(req: Request) {
   if (
     !b ||
     (b.etag && b.etag === req.headers.get("if-none-match")) ||
-    (queue && b.pathname.startsWith("reports/" + user.id + "/"))
+    (queue && b.pathname.startsWith(root + user.id + "/"))
   )
     return json({ next });
   const row = await read(b.pathname);
@@ -83,7 +84,8 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const user = await currentWorker();
   if (!user) return json({}, 401);
-  if (process.env.NEXT_PUBLIC_BACKEND_URL) return json({error:"Reports now live in the connected backend."},410);
+  const root = user.guest ? "practice-reports/" : "reports/";
+  if (!user.guest && process.env.NEXT_PUBLIC_BACKEND_URL) return json({error:"Reports now live in the connected backend."},410);
   if (req.headers.get("x-workspace") !== user.id)
     return json({ error: "Account changed. Reload this page." }, 403);
   if (req.headers.get("origin") !== new URL(req.url).origin)
@@ -97,7 +99,7 @@ export async function POST(req: Request) {
   if (!validId(owner) || !validId(body.id)) return json({}, 400);
   if (!submit && (owner === user.id || !(await canReview(user))))
     return json({}, 403);
-  const path = "reports/" + owner + "/" + body.id + ".json";
+  const path = root + owner + "/" + body.id + ".json";
   const old = await read(path);
   if ((old?.record.version ?? null) !== (body.version ?? null))
     return json(

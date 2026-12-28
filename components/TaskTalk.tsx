@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useContext } from "react";
-import { WorkProfile } from "./WorkProfile";
+import { GuestPractice, WorkProfile } from "./WorkProfile";
 import { stage, turn, type Cursor } from "@/lib/task-talk";
 import {ReportBook} from "./ReportBook";
 import {VoiceRoom,RoomInput} from "./VoiceRoom";
@@ -46,6 +46,7 @@ export function TaskTalk({
   upload: (slot: ReturnType<typeof slots>[number], file: File) => Promise<void>;
   back: () => void;
 }) {
+  const guest = useContext(GuestPractice);
   const profile=useContext(WorkProfile);
   const ready = useAppStore((s) => s.liveApi);
   const [name,setName]=useState(initialName);
@@ -60,7 +61,8 @@ export function TaskTalk({
     [speaking, talk] = useState(false),
     [error, tell] = useState(""),
     [reply, set] = useState({ text: "" });
-  const { step, done, closed, field, slot, prompt } = stage(p, t, c);
+  const { step, done, closed, field, slot, prompt: taskPrompt } = stage(p, t, c);
+  const prompt = guest && closed ? "Practice report submitted. It stays in this guest workspace." : taskPrompt;
 
   const [panel,show]=useState<"report"|"chat"|"evidence"|null>(null);
   const check=inspect(p,t);
@@ -424,12 +426,12 @@ export function TaskTalk({
     </>:<ReportBook task={t} mode={panel==="evidence"?"evidence":"report"}
       footer={panel==="report"&&done&&!closed?<div className="rb-send">
         {(!online||notice)&&<p role="alert">{notice||"Reopen the task to refresh report status before submitting."}</p>}
-        {c.pending&&<p role="status">Send this report and its evidence to the reviewer? Editing will pause until review.</p>}<div className="room-options">{choices}</div></div>:null}
+        {c.pending&&<p role="status">{guest ? "Submit this practice report? It stays in your guest workspace. No real reviewer will receive it." : "Send this report and its evidence to the reviewer? Editing will pause until review."}</p>}<div className="room-options">{choices}</div></div>:null}
       disabled={busy||working} edit={closed?undefined:id=>{show(null);void send("edit "+id)}}>
       {t.changeRequest&&!closed&&<p className="rb-warning">Reviewer request · {t.changeRequest.note}</p>}
       {closed&&panel==="report"&&<div className="rb-receipt" role="status">
         <strong>{t.state==="Reviewed"?"Report approved":"Report submitted"}</strong>
-        <p>{t.state==="Reviewed"?[t.reviewer.name,t.reviewer.remarks].filter(Boolean).join(" · "):"Your reviewer can now see the report and evidence. Check your dashboard for feedback."}</p>
+        <p>{t.state==="Reviewed"?[t.reviewer.name,t.reviewer.remarks].filter(Boolean).join(" · "):guest ? "Practice submission saved. Only this guest session can see your evidence." : "Your reviewer can now see the report and evidence. Check your dashboard for feedback."}</p>
         <Link prefetch={false} href="/app">Back to dashboard →</Link>
       </div>}
       {panel==="report"&&<>

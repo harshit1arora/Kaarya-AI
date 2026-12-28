@@ -19,6 +19,7 @@ export async function POST(req: Request) {
   const redirect = (path: string) =>
     NextResponse.redirect(new URL(path, req.url), 303);
   if (data.get("mode") === "guest") {
+    if (process.env.KARYA_DEMO_MODE === "false") return redirect("/login");
     // Only trust platform-supplied network identity on Vercel. For direct
     // development requests use a browser bucket and cap aggregate creation.
     const ip=process.env.VERCEL==="1" ? req.headers.get("x-real-ip") : null;
@@ -31,26 +32,10 @@ export async function POST(req: Request) {
       if (!ip) response.cookies.set("guest_limit",token,{httpOnly:true,sameSite:"lax",maxAge:3600,path:"/api/account"});
       return response;
     }
-    // One-tap demo access: a private, random workspace with a ready profile.
+    // Both entry points must collect a profession before choosing a task.
     try {
-      const id = randomBytes(32).toString("hex");
-      if (data.get("start") === "setup") {
-        await startSession(id, "Guest worker");
-        return guestRedirect("/setup");
-      }
-      await put(
-        "profiles/" + id + ".json",
-        JSON.stringify({
-          profession: "Maintenance technician", ageBand:"Prefer not to say", character:"Mira",voice:"Zira",
-          language: "Hindi",
-          input: "Speak a note",
-          guidance: "Guide me step by step",
-          displayName: "Guest worker",
-        }),
-        { access: "private", addRandomSuffix: false, allowOverwrite: true },
-      );
-      await startSession(id, "Guest worker");
-      return guestRedirect("/app/copilot");
+      await startSession(randomBytes(32).toString("hex"), "Guest worker", undefined, true);
+      return guestRedirect("/setup");
     } catch {
       return redirect("/login?error=service");
     }

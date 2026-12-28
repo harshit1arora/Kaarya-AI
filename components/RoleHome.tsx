@@ -1,7 +1,8 @@
 "use client";
 import Link from "next/link";
 import { Workspace } from "./Workspace";
-import { useEffect, useState } from "react";
+import { GuestPractice } from "./WorkProfile";
+import { useContext, useEffect, useState } from "react";
 
 import { loadDraft } from "@/lib/idb";
 import { loadReport, type TaskSummary } from "@/lib/load-reports";
@@ -24,7 +25,8 @@ export function RoleHome({
   reviewer?: boolean;
   callNumber?: string;
 }) {
-  const pack = practiceFor(profile.profession);
+  const guest = useContext(GuestPractice);
+  const pack = practiceFor(profile.profession, guest);
   const [task, set] = useState<TaskSummary>();
 
   useEffect(() => {
@@ -48,7 +50,7 @@ export function RoleHome({
           ? remote
           : draft;
       if (latest?.packVersion === pack.version) {
-        waiting = latest.state === "Expert Review";
+        waiting = !guest && latest.state === "Expert Review";
         set(latest);
       }
     }
@@ -62,7 +64,7 @@ export function RoleHome({
       window.clearInterval(timer);
       window.removeEventListener("focus", refresh);
     };
-  }, [pack]);
+  }, [pack, guest]);
   const done = pack.steps.filter(
     (s) => task?.stepStatus[s.id] === "completed",
   ).length;
@@ -104,7 +106,7 @@ export function RoleHome({
             ? task.reviewer.remarks
               ? task.reviewer.name + " · " + task.reviewer.remarks
               : "Review complete"
-            : "Submitted for expert review"
+            : guest ? "Practice report saved. Only this guest session can see it." : "Submitted for expert review"
           : task?.changeRequest?.note ||
             (ready
               ? "Check your observations and evidence before submitting."
