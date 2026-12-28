@@ -570,3 +570,56 @@ def test_checklist_calculations_reach_the_report(client):
     html = render_html(dossier, "In Progress")
     assert "Count minus record" in html and ">-2<" in html and "Not available" in html
     assert _reportlab_fallback(dossier, "In Progress").startswith(b"%PDF")
+
+
+def test_retry_after_a_lost_reply_changes_nothing_twice(client):
+    api, actor = client
+    actor["id"] = "admin"
+    pack = TaskPackSpec(id="retry", version="1", title="Retry", organizer="Test", taskType="Other", synthetic=True,
+                        steps=[dict(id="look", order=1, title="Look", instruction="Look", fieldIds=["seen"])],
+                        fields=[dict(id="seen", label="Seen", type="text", required=False, stepId="look")])
+    assert api.post("/api/v1/packs", json=pack.model_dump(mode="json")).status_code == 201
+    body = dict(code="RETRY-1", title="Retry", packId="retry", packVersion="1", assigneeId="worker")
+    first = api.post("/api/v1/tasks", json=body).json()
+    again = api.post("/api/v1/tasks", json=body)
+    assert again.is_success and again.json()["id"] == first["id"]
+    assert api.post("/api/v1/tasks", json={**body, "title": "Something else"}).status_code == 409
+
+    actor["id"], path = "worker", f"/api/v1/tasks/{first['id']}"
+    done = command(api, path + "/steps/look/complete", first["version"]).json()
+    sent = command(api, path + "/submit", done["version"], key="submit-1")
+    retried = command(api, path + "/submit", done["version"], key="submit-1")
+    assert sent.is_success and retried.is_success and retried.json()["version"] == sent.json()["version"]
+    assert command(api, path + "/submit", done["version"], key="submit-2").status_code == 409
+
+    actor["id"] = "admin"
+    choice = dict(decision="sign_off", remarks=" Thanks ")
+    approved = command(api, path + "/review", sent.json()["version"], choice, key="review-1")
+    retried = command(api, path + "/review", sent.json()["version"], choice, key="review-1")
+    assert approved.is_success and retried.is_success and retried.json()["version"] == approved.json()["version"]
+    assert command(api, path + "/review", sent.json()["version"], {**choice, "remarks": "No"}, key="review-1").status_code == 409
+    assert [a["action"] for a in retried.json()["audit"]].count("Manager approved task record") == 1
+
+    actor["id"] = "worker"
+    other = api.get(path).json()
+    assert other["state"] == "Reviewed"
+
+
+def test_damaged_files_are_kept_but_never_count(client):
+    api, actor = client
+    actor["id"] = "admin"
+    pack = TaskPackSpec(id="files", version="1", title="Files", organizer="Test", taskType="Other", synthetic=True,
+                        steps=[dict(id="slip", order=1, title="Slip", instruction="Add it", fieldIds=["listed"],
+                                    evidenceRequired=[dict(type="document", label="Slip", min=1)])],
+                        fields=[dict(id="listed", label="Listed", type="number", required=False, stepId="slip")])
+    api.post("/api/v1/packs", json=pack.model_dump(mode="json"))
+    task = api.post("/api/v1/tasks", json=dict(code="FILES-1", title="Files", packId="files", packVersion="1",
+                                                assigneeId="worker")).json()
+    actor["id"], path = "worker", f"/api/v1/tasks/{task['id']}"
+    for name, content, mime in (("cut.pdf", b"%PDF-1.4 cut off", "application/pdf"), ("x" * 300 + ".jpg", b"not a photo", "image/jpeg")):
+        saved = command(api, path + "/evidence", task["version"], files={"file": (name, content, mime)},
+                        data=dict(step_id="slip", type="document", label=name))
+        assert saved.is_success, saved.text
+        task = saved.json()
+        assert task["evidence"][-1]["quality"] == "unreadable" and len(task["evidence"][-1]["label"]) <= 240
+    assert command(api, path + "/steps/slip/complete", task["version"]).status_code == 409

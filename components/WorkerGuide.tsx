@@ -66,6 +66,15 @@ export function WorkerGuide({
     !!task && task.state !== "Reviewed" && task.state !== "Expert Review";
   const asked = pack?.fields.filter((f) => f.stepId === step?.id) ?? [];
   const reading = task?.evidence.some((e) => e.stepId === step?.id && e.status === "processing" && !e.supersededBy);
+  // Only the newest source matters: a better photo clears an earlier bad one.
+  const newest = task?.evidence.filter((e) => e.stepId === step?.id && !e.supersededBy).at(-1);
+  const file = newest?.type === "photo" ? "photo" : newest?.type === "audio" ? "recording" : "file";
+  const badFile = ({
+    unreadable: file === "recording" ? "I couldn't hear that recording. Please record it again." : `I couldn't open that ${file}. Please add it again.`,
+    blurred: `That ${file} is blurred. Hold steady and take it again.`,
+    dark: `That ${file} is too dark. Add some light and take it again.`,
+    glare: `That ${file} has too much glare. Change the angle and take it again.`,
+  } as Record<string, string>)[newest?.quality ?? ""];
   const conflict = task?.conflicts.find((c) => !c.resolved && asked.some((f) => f.id === c.fieldId));
   const found = asked
     .filter((f) => task?.fields[f.id]?.state === "ai-extracted")
@@ -89,6 +98,8 @@ export function WorkerGuide({
               ? "Reading your photo or document. This takes a few seconds."
             : conflict
               ? disagree
+            : badFile
+              ? badFile
             : reply
               ? reply.text
               : task.correction && !task.correction.resolved
@@ -125,6 +136,8 @@ export function WorkerGuide({
     ? null
     : conflict
       ? { key: "conflict:" + conflict.id + ":" + conflict.values.length, text: disagree }
+    : badFile && !task?.correction
+      ? { key: "file:" + newest!.id, text: badFile }
     : reply
       ? { key: "reply:" + reply.id, text: reply.text }
     : readBack && !reading && !task?.correction

@@ -8,8 +8,8 @@ import { evidenceType } from "@/lib/evidence-type";
 import { WorkerGuide, WorkProfile, ReportSummary } from "@/components/WorkerGuide";
 import { useContext, useCallback, useEffect, useRef, useState } from "react";
 import { enqueueCommand, queuedCommands, removeQueuedCommand, replaceQueuedCommand, type QueuedCommand } from "@/lib/idb";
-import { ApiError, changedTasks, configured, download, executeQueued, mutate, request,
-  upload, type LivePack, type LiveTask, type TaskVersion } from "@/lib/live-api";
+import { ApiError, SIGNED_OUT, attachFile, changedTasks, configured, download, executeQueued, isInterrupted, isStale, mutate, request,
+  retryOnce, sendVoice, whileWaking, type LivePack, type LiveTask, type TaskVersion } from "@/lib/live-api";
 import { workerLang } from "@/lib/voice/workspace";
 
 const displayState = (t: LiveTask) => t.state === "Expert Review" ? "Submitted" : t.state === "Reviewed" ? "Approved" : t.state;
@@ -19,8 +19,16 @@ type Candidate = { id: string; evidenceId: string; value: string | number; statu
 
 function message(error: unknown): string {
   if (error instanceof Error && error.name === "TimeoutError") return "The server is taking too long. Refresh to check what was saved before trying again.";
+  if (error instanceof Error && error.name === "NotAllowedError") return "Allow microphone access in your browser, or type your note.";
+  if (error instanceof Error && error.name === "NotFoundError") return "No microphone found. Type your note instead.";
   if (error instanceof TypeError) return "Connection interrupted. Refresh to check your saved work.";
   return error instanceof Error ? error.message : String(error);
+}
+
+const signedOut = (e: unknown) => e instanceof ApiError && e.status === 401;
+
+function Problem({ text }: { text: string }) {
+  return <>{text}{text === SIGNED_OUT && <> <a href="/login" target="_blank" rel="noreferrer" style={{ textDecoration: "underline", fontWeight: 650 }}>Sign in</a> in a new tab, then come back here.</>}</>;
 }
 
 // Drafts live only for this mounted workspace. A late save can clear only its own key.
@@ -53,6 +61,11 @@ export default function LiveWorkspace() {
   const [syncItems, setSyncItems] = useState<QueuedCommand[]>([]);
   const [syncConflict, setSyncConflict] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Two taps can land before the screen shows it is busy.
+  const inFlight = useRef(false);
+  const [autoSync, setAutoSync] = useState(true);
+  const triedSync = useRef(false);
+  const [failedReads, setFailedReads] = useState(0);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const taskKey = JSON.stringify([identity?.id, task?.id]);
@@ -124,7 +137,7 @@ export default function LiveWorkspace() {
   }, [selectTask,focus]);
 
   useEffect(() => {
-    if (configured()) void refresh().catch((e) => setError(message(e)));
+    if (configured()) void whileWaking(() => refresh()).catch((e) => setError(message(e)));
     void refreshQueue().catch(() => undefined);
   }, [refresh]);
 
@@ -173,11 +186,11 @@ export default function LiveWorkspace() {
           const next = await request<LiveTask>(`/api/v1/tasks/${fresh.task.id}`);
           setTask(current => current?.id === next.id && current.version < next.version ? next : current);
         }
-      } catch { setSyncWarning("Could not check for updates. Retrying automatically."); }
+      } catch (e) { setSyncWarning(signedOut(e) ? SIGNED_OUT : "Could not check for updates. Retrying automatically."); }
       finally { syncing.current = false; }
     }
     const timer = setInterval(() => void sync(), 15000);
-    const wake = () => void sync();
+    const wake = () => { triedSync.current = false; setAutoSync(true); void sync(); };
     window.addEventListener("focus", wake);
     window.addEventListener("online", wake);
     document.addEventListener("visibilitychange", wake);
@@ -186,12 +199,15 @@ export default function LiveWorkspace() {
   }, [identity, selectTask]);
 
   useEffect(() => {
-    const onOnline = () => { if (!busy && !switching) void replay(); };
+    if (!identity || busy || switching || recording) return;
+    const onOnline = () => void replay();
     window.addEventListener("online", onOnline);
-    return () => window.removeEventListener("online", onOnline);
+    // The phone can stay "online" while the server is out of reach, so saved work must not wait for that event alone.
+    const timer = pending && autoSync && !syncConflict ? setTimeout(onOnline, triedSync.current ? 10000 : 1000) : undefined;
+    return () => { window.removeEventListener("online", onOnline); clearTimeout(timer); };
     // replay reads current state when the connection returns
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [identity, task?.id, busy, switching]);
+  }, [identity, task?.id, busy, switching, recording, pending, autoSync, syncConflict]);
 
   useEffect(() => {
     const processing = task?.evidence.find((e) => e.status === "processing" && !e.supersededBy);
@@ -199,14 +215,19 @@ export default function LiveWorkspace() {
     let cancelled = false;
     const timer = setTimeout(() => {
       void mutate(task, `/evidence/${processing.id}/process`).then((next) => {
-        if (!cancelled) setTask(current => current?.id === next.id && current.version <= next.version ? next : current);
-      }).catch((e) => { if (!cancelled) setError(message(e)); });
-    }, 4000);
+        if (cancelled) return;
+        setFailedReads(0);
+        setTask(current => current?.id === next.id && current.version <= next.version ? next : current);
+      }).catch(() => { if (!cancelled) setFailedReads(n => n + 1); }); // tries again, more slowly
+    }, 4000 * Math.min(2 ** failedReads, 8));
     return () => {cancelled=true; clearTimeout(timer);};
-  }, [task, editable, busy, switching]);
+  }, [task, editable, busy, switching, failedReads]);
 
   async function replay() {
-    if (!identity || !navigator.onLine) return;
+    if (!identity || !navigator.onLine || inFlight.current) return;
+    inFlight.current = true;
+    triedSync.current = true;
+    let problem = "";
     setBusy(true); setError("");
     try {
       const commands = (await queuedCommands()).filter((item) => item.actorId === identity.id);
@@ -214,32 +235,49 @@ export default function LiveWorkspace() {
       for (const command of commands) {
         let current = snapshots.get(command.taskId);
         if (!current) {
-          current = await request<LiveTask>(`/api/v1/tasks/${command.taskId}`);
-          if (current.version !== command.baseVersion) {
-            throw new Error(`Task ${current.code} changed while offline. Review it before retrying queued actions.`);
-          }
+          // Send it as of the version it was made on: the server recognises work that already
+          // arrived, and refuses it if someone else changed the task meanwhile.
+          current = { ...await request<LiveTask>(`/api/v1/tasks/${command.taskId}`), version: command.baseVersion };
         }
-        const updated = await executeQueued(current, command);
+        let stored: LiveTask | undefined;
+        const updated = await executeQueued(current, command, t => { stored = t; }).catch(e => {
+          // The recording arrived but could not be read. Sending it again would not help, so let the queue go on.
+          if (!stored || isInterrupted(e) || signedOut(e)) throw e;
+          problem = message(e);
+          return stored;
+        });
         snapshots.set(command.taskId, updated);
         await removeQueuedCommand(command.id);
+        // The rest of the queue builds on this change, even if the connection drops again now.
+        for (const later of commands.slice(commands.indexOf(command) + 1))
+          if (later.taskId === command.taskId) await replaceQueuedCommand({ ...later, baseVersion: updated.version });
       }
       await refreshQueue();
       setSyncConflict(false);
       await refresh(task?.id);
-      if (commands.length) setNotice(`${commands.length} queued action(s) synced.`);
-    } catch (e) { setError(message(e)); if (message(e).includes("changed while offline")) setSyncConflict(true); }
-    finally { setBusy(false); }
+      setNotice(commands.length ? "Your saved work has been sent." : "");
+      if (problem) setError(problem);
+    } catch (e) {
+      await refreshQueue();
+      if (isStale(e)) {
+        setSyncConflict(true);
+        setError("This task changed before your saved work was sent. Open Check evidence and choose Retry after review.");
+      } else if (!isInterrupted(e)) { setAutoSync(false); setError(message(e)); }
+    }
+    finally { inFlight.current = false; setBusy(false); }
   }
 
   async function queue(command: Omit<QueuedCommand, "id" | "actorId" | "createdAt">, id = crypto.randomUUID()) {
     if (!identity) throw new Error("Sign in before saving an offline action");
     await enqueueCommand({ ...command, id, actorId: identity.id, createdAt: new Date().toISOString() });
     await refreshQueue();
-    setNotice("Saved locally. This action is pending sync and cannot count toward review readiness yet.");
+    setAutoSync(true);
+    setNotice("Saved on this device. It will be sent when the connection is back.");
   }
 
   async function act(path: string, body?: Record<string, unknown>): Promise<boolean> {
-    if (!task || busy || switching || recording) return false;
+    if (!task || busy || switching || recording || inFlight.current) return false;
+    inFlight.current = true;
     setError(""); setNotice("");
     const id = crypto.randomUUID();
     const command = { taskId: task.id, baseVersion: task.version, path, body };
@@ -250,11 +288,12 @@ export default function LiveWorkspace() {
       if (!navigator.onLine) await queue(command, id);
       else {
         try {
-          const updated = await mutate(task, path, body, id);
+          const updated = await retryOnce(() => mutate(task, path, body, id));
           setTask(current => current?.id === updated.id ? updated : current);
         } catch (e) {
-          if (e instanceof TypeError && !navigator.onLine && !finalAction) {
+          if (!finalAction && (signedOut(e) || (e instanceof TypeError && !navigator.onLine))) {
             await queue(command, id);
+            if (signedOut(e)) holdUntilSignedIn();
           } else if (e instanceof TypeError || (e instanceof Error && e.name === "TimeoutError") ||
                      (e instanceof ApiError && (e.status === 409 || e.status >= 500))) {
             // A lost response may follow a successful write. Never blindly replay it.
@@ -272,11 +311,24 @@ export default function LiveWorkspace() {
     } catch (e) {
       setError(message(e));
       return false;
-    } finally { setBusy(false); }
+    } finally { inFlight.current = false; setBusy(false); }
+  }
+
+  function holdUntilSignedIn() {
+    setAutoSync(false);
+    setNotice("Saved on this device. It will be sent after you sign in.");
+    setError(SIGNED_OUT);
+  }
+
+  // Photos and recordings cannot be typed again, so keep them whenever they could not be sent.
+  async function keep(e: unknown, command: Parameters<typeof queue>[0], id: string) {
+    if (!isInterrupted(e) && !signedOut(e)) { setError(message(e)); return; }
+    await queue(command, id);
+    if (signedOut(e)) holdUntilSignedIn();
   }
 
   async function capture(file: File, type: FileKind, supersedes?: string) {
-    if (!task || busy || switching || recording) return;
+    if (!task || busy || switching || recording || inFlight.current) return;
     const problem = fileIssue(type, file);
     if (problem) { setError(problem); return; }
     const stepId = task.currentStepId;
@@ -287,13 +339,11 @@ export default function LiveWorkspace() {
       await queue(command, id);
       return;
     }
-    setBusy(true); setError("");
-    try { setTask(await upload(task, stepId, type, file.name, file, file.name, id, supersedes)); }
-    catch (e) {
-      if (e instanceof TypeError) await queue(command, id);
-      else setError(message(e));
-    }
-    finally { setBusy(false); }
+    inFlight.current = true;
+    setBusy(true); setError(""); setNotice("");
+    try { setTask(await attachFile(task, command.upload, id)); }
+    catch (e) { await keep(e, command, id); }
+    finally { inFlight.current = false; setBusy(false); }
   }
 
   async function voice(blob: Blob, name: string) {
@@ -301,28 +351,26 @@ export default function LiveWorkspace() {
     const id = crypto.randomUUID();
     const command = { taskId: task.id, baseVersion: task.version, path: "/turns",
                       voice: { stepId: task.currentStepId, file: blob, name, lang, character } };
-    if (!navigator.onLine) {
+    if (!navigator.onLine || inFlight.current) {
       await queue(command, id);
       return;
     }
-    setBusy(true); setError("");
-    try {
-      const withAudio = await upload(task, task.currentStepId, "audio", "Spoken note", blob, name, `${id}-upload`);
-      setTask(withAudio);
-      const evidenceId = withAudio.evidence[withAudio.evidence.length - 1]?.id;
-      setTask(await mutate(withAudio, "/turns", { evidenceId, lang, character }, `${id}-turn`));
-    } catch (e) {
-      if (e instanceof TypeError) await queue(command, id);
-      else setError(message(e));
-    }
-    finally { setBusy(false); }
+    inFlight.current = true;
+    setBusy(true); setError(""); setNotice("");
+    try { setTask(await sendVoice(task, command.voice, id, setTask)); }
+    catch (e) { await keep(e, command, id); }
+    finally { inFlight.current = false; setBusy(false); }
   }
 
   async function toggleRecording() {
     if (recorder.current?.state === "recording") { recorder.current.stop(); setRecording(false); return; }
+    if (inFlight.current) return;
+    inFlight.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const instance = new MediaRecorder(stream);
+      // Firefox records Ogg by default, which the server does not accept.
+      const mimeType = ["audio/webm", "audio/mp4"].find(x => MediaRecorder.isTypeSupported(x));
+      const instance = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
       chunks.current = [];
       instance.ondataavailable = (event) => { if (event.data.size) chunks.current.push(event.data); };
       instance.onstop = () => {
@@ -332,6 +380,7 @@ export default function LiveWorkspace() {
       };
       instance.start(); recorder.current = instance; setRecording(true);
     } catch (e) { setError(message(e)); }
+    finally { inFlight.current = false; }
   }
 
   async function enterField(fieldId: string, evidenceId: string, type: string, unit?: string) {
@@ -394,6 +443,7 @@ export default function LiveWorkspace() {
   const blocker = task && stepBlocker(task, taskPending, hasDraft);
   const statusText = switching ? "Opening assignment…" : busy ? "Updating your task…" :
     recording ? "Stop recording to continue." : blocker;
+  const slowRead = failedReads > 1 && blocker && !taskPending && "Reading is taking longer than usual. Still trying. You can also replace the file in Check evidence.";
   const outstanding = tasks.filter(t => t.id !== task?.id).sort(byNextAction);
   const assignmentNotice = [outstanding.find(needsCorrection), outstanding.find(t => t.state === "Assigned")].map(nextTask => nextTask && (
     <div key={nextTask.id} role="status" className="assignment-update">
@@ -416,7 +466,7 @@ export default function LiveWorkspace() {
                 </select>;
   const room=immersive && task ? {
     back:()=>setWorking(false),details:()=>showDetails(true),
-    notice:<>{statusText && <p role="status">{statusText}</p>}{error&&<p role="alert">{error}</p>}{notice&&<p>{notice}</p>}{feedback&&<p>{feedback}</p>}</>,
+    notice:<>{statusText && !(taskPending && !busy && (error || notice)) && <p role="status">{statusText}</p>}{slowRead&&<p role="status">{slowRead}</p>}{error&&<p role="alert"><Problem text={error}/></p>}{notice&&<p role="status">{notice}</p>}{feedback&&<p>{feedback}</p>}</>,
     composer:<>
       <div className="room-options">
         {audioSelect}{kindPicker}
@@ -442,7 +492,7 @@ export default function LiveWorkspace() {
        action={!task?"Check for assignments":locked?"View report":showReport?"Review report":feedback?"Fix observation":(task.state==="Assigned"?"Start":"Continue")+" with "+character}
        open={task?()=>{showDetails(false);setWorking(true)}:refreshList} disabled={busy||switching}
        steps={pack?.steps||[]} progress={task?.stepStatus} current={showReport?undefined:task?.currentStepId}
-       notice={<>{assignmentNotice}{syncWarning && <p role="status">{syncWarning}</p>}{error&&<p role="alert">{error}</p>}{pending>0&&<p role="status">{pending} changes waiting to sync. Open your task to check them.</p>}</>}>
+       notice={<>{assignmentNotice}{syncWarning && <p role="status"><Problem text={syncWarning}/></p>}{error&&error!==syncWarning&&<p role="alert"><Problem text={error}/></p>}{pending>0&&<p role="status">{pending} changes waiting to sync. Open your task to check them.</p>}</>}>
        {tasks.length>1 && <label>Assignment <select value={task?.id||""} disabled={busy||switching} onChange={e=>void selectTask(e.target.value)}>{!task&&<option value="" disabled>Choose a task</option>}{tasks.map(t=><option key={t.id} value={t.id}>{t.code} / {t.title} / {displayState(t)}</option>)}</select></label>}
        {task && <small>{task.managerName && "Manager · "+task.managerName+" · "}{task.priority === "high" ? "High priority · " : ""}{task.site}{task.dueAt ? " · Due "+new Date(task.dueAt).toLocaleString() : ""}</small>}
        {task && <button onClick={refreshList} disabled={busy||switching}>Refresh assignments</button>}
@@ -458,7 +508,7 @@ export default function LiveWorkspace() {
         </div>
 
         {!configured() && <div role="alert" className="alert alert-warning">The backend URL is not configured for this deployment yet.</div>}
-        {error && <div role="alert" className="alert alert-error break-all">{error}</div>}
+        {error && <div role="alert" className="alert alert-error break-words"><span><Problem text={error}/></span></div>}
         {notice && <div role="status" className="alert alert-info">{notice}</div>}
 
         {configured() && !identity && (error
@@ -469,7 +519,8 @@ export default function LiveWorkspace() {
           {identity?.role==="worker" && <WorkerGuide room={room} profile={profile} task={task} pack={pack} recording={recording} busy={busy || switching} report={!!showReport}
                                        character={character} onCharacter={setCompanion} />}
         {identity && !room && <>
-          {syncWarning && <p role="status">{syncWarning}</p>}
+          {syncWarning && syncWarning !== error && <p role="status"><Problem text={syncWarning}/></p>}
+          {slowRead && <p role="status">{slowRead}</p>}
           {busy && <p role="status">Updating your task…</p>}
           <div className="flex flex-wrap items-center gap-2">
             {identity.role!=="worker" && <span className="badge badge-outline">{identity.name} · {identity.role}</span>}

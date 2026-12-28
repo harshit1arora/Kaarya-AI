@@ -11,6 +11,7 @@ import cv2
 import httpx
 import numpy as np
 from PIL import Image
+from pypdf import PdfReader
 
 from .schemas import TaskPackSpec
 
@@ -26,6 +27,13 @@ def image_quality(content: bytes) -> dict:
     return {"sharpness": round(sharpness, 2), "luminance": round(luminance, 2),
             "contrast": round(contrast, 2), "verdict": verdict,
             "reason": "Measured server-side image quality"}
+
+
+def pdf_opens(content: bytes) -> bool:
+    try:
+        return len(PdfReader(io.BytesIO(content)).pages) > 0
+    except Exception:  # damaged, cut off, or locked with a password
+        return False
 
 
 def audio_quality(content: bytes) -> dict:
