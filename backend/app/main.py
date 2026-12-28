@@ -572,18 +572,11 @@ def validation(task_id: str, db: Session = Depends(get_db), user: Profile = Depe
             "outcomes": evaluate(task, pack)}
 
 
-def store_pdf(bind, dossier_id: str) -> None:
-    """Runs after the reply, so nobody waits for it. If it fails, the download draws the PDF from the saved content."""
+def store_pdf(key: str, content: dict, status: str) -> None:
+    """Runs after the reply, so nobody waits for it. It leaves the saved report alone: the database locks those."""
     from .pdf import render_dossier
     try:
-        with Session(bind) as db:
-            dossier = db.get(Dossier, dossier_id)
-            key = f"{dossier.task_id}/dossiers/{dossier.id}.pdf"
-            pdf = render_dossier(dossier.content, dossier.status)
-            db.rollback()
-            storage.put(key, pdf, "application/pdf")
-            dossier.pdf_object_key = key
-            db.commit()
+        storage.put(key, render_dossier(content, status), "application/pdf")
     except Exception as error:
         logging.getLogger("uvicorn.error").warning("Report PDF was not stored (%s)", type(error).__name__)
 
@@ -608,9 +601,10 @@ def submit(task_id: str, background: BackgroundTasks, idempotency_key: str | Non
     content = dossier_content(db, task)
     dossier = Dossier(id=uid("D"), task_id=task.id, task_version=task.version,
                       status="Under Review", content=content)
+    dossier.pdf_object_key = f"{task.id}/dossiers/{dossier.id}.pdf"
     db.add(dossier)
     finish(db, task, increment=False)
-    background.add_task(store_pdf, db.get_bind(), dossier.id)
+    background.add_task(store_pdf, dossier.pdf_object_key, content, dossier.status)
     db.expire_all()
     return task_view(db, get_task(db, task_id, user))
 
@@ -671,9 +665,10 @@ def review(task_id: str, body: ReviewIn, background: BackgroundTasks, idempotenc
     content = dossier_content(db, task)
     dossier = Dossier(id=uid("D"), task_id=task.id, task_version=task.version,
                       status="Reviewed" if body.decision == "sign_off" else "Incomplete", content=content)
+    dossier.pdf_object_key = f"{task.id}/dossiers/{dossier.id}.pdf"
     db.add(dossier)
     finish(db, task, increment=False)
-    background.add_task(store_pdf, db.get_bind(), dossier.id)
+    background.add_task(store_pdf, dossier.pdf_object_key, content, dossier.status)
     db.expire_all()
     return task_view(db, get_task(db, task_id, user))
 
@@ -695,7 +690,10 @@ def dossier_pdf(task_id: str, db: Session = Depends(get_db), user: Profile = Dep
     from .pdf import render_dossier
 
     dossier = _dossier(db, get_task(db, task_id, user))
-    pdf = storage.get(dossier.pdf_object_key) if dossier.pdf_object_key else render_dossier(dossier.content, dossier.status)
+    try:
+        pdf = storage.get(dossier.pdf_object_key)
+    except Exception:  # not stored yet, or storage is unavailable: draw it from the same saved report
+        pdf = render_dossier(dossier.content, dossier.status)
     return Response(pdf, media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="{task_id}-dossier.pdf"'})
 

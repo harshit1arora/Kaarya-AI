@@ -110,7 +110,9 @@ export function WorkerGuide({
             : reply
               ? reply.text
               : task.correction && !task.correction.resolved
-                ? `Your ${reviewer} requested a correction. Check the feedback below.`
+                ? task.correction.changed
+                  ? "Your change is saved. Check evidence, confirm the right value, then complete the step again."
+                  : `Your ${reviewer} requested a correction. Check the feedback below.`
                 : readBack ||
                   (begun && issue?.reason) ||
                   instruction ||
