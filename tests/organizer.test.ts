@@ -5,6 +5,7 @@ import {
   organizerPacks,
   newAssignment,
   advance,
+  answerOnly,
   inspect,
   recordField,
   slots,
@@ -266,4 +267,34 @@ test("the report readback has clean punctuation and singular units", () => {
   const spoken = stage(p, completed(), { index: 0 }).prompt;
   assert.doesNotMatch(spoken, / \.|\.\.|undefined|null/);
   assert.match(spoken, /field name\.$/);
+});
+
+test("a spoken sentence keeps only the answer, and the note keeps every word", () => {
+  for (const [said, label, value] of [
+    ["The fixture tag is B12.", "Fixture tag", "B12"],
+    ["fixture tag B12", "Fixture tag", "B12"],
+    ["It's B12.", "Fixture tag", "B12"],
+    ["The tag is B-12", "Fixture tag", "B-12"],
+    ["fixture tag B12 है।", "Fixture tag", "B12"],
+    ["Fixture tag है B12।", "Fixture tag", "B12"],
+    ["Location of visible water is below the sink.", "Location of visible water", "below the sink"],
+    ["Fixture tag is B12 or B13", "Fixture tag", "B12 or B13"],
+    ["B12.", "Fixture tag", "B12."],
+    ["नल के handle के पास पानी है।", "Location of visible water", "नल के handle के पास पानी है।"],
+    ["Water is not visible", "Location of visible water", "Water is not visible"],
+    ["The fixture tag is not B12", "Fixture tag", "The fixture tag is not B12"],
+    ["Fixture tag B12 नहीं है", "Fixture tag", "Fixture tag B12 नहीं है"],
+    ["Fixture tag is B12 नहीं है", "Fixture tag", "Fixture tag is B12 नहीं है"],
+    ["The fixture tag is missing", "Fixture tag", "missing"],
+    ["Tag is hard to read", "Fixture tag", "Tag is hard to read"],
+  ])
+    assert.equal(answerOnly(said, label), value, said);
+  const said = "The " + p.config.steps[0].fields[0].label.toLowerCase() + " is A12.";
+  const { task } = turn(p, newAssignment(p), { index: 0 }, said);
+  const id = p.config.steps[0].fields[0].id;
+  assert.equal(task.fields[id].value, "A12");
+  assert.equal(task.evidence.find((e) => e.id === id + ":note")?.transcript, said);
+  assert.ok(!inspect(p, task).failures.some((x) => x.ruleId === id));
+  task.fields[id] = { ...task.fields[id], value: "A13" };
+  assert.ok(inspect(p, task).failures.some((x) => x.ruleId === id));
 });
