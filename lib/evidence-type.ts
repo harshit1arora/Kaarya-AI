@@ -7,7 +7,7 @@ const unusable = ["blurred", "dark", "glare", "unreadable"];
 /** Workers photograph paper records, so file an upload under what the step still needs. */
 export function evidenceType(mime: string, step: Step | undefined, evidence: Source[]) {
   const pdf = mime === "application/pdf";
-  const kinds = pdf ? ["document", "form"] : ["photo", "document", "form"];
+  const kinds: Array<"photo" | "document" | "form"> = pdf ? ["document", "form"] : ["photo", "document", "form"];
   const missing = step?.evidenceRequired?.filter((need) =>
     evidence.filter((e) => e.stepId === step.id && e.type === need.type && e.status === "ready" &&
       !e.supersededBy && !unusable.includes(e.quality)).length < need.min) ?? [];

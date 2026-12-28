@@ -76,3 +76,22 @@ body .studio h1.long {font-size:clamp(19px,3.1vh,32px)}
  body .entry .cover-story h2 {font-size:30px}
  body .worker-side .theme-switch{align-self:center}
 }
+
+.kaarya-brand {
+  white-space: nowrap;
+  vertical-align: middle;
+  line-height: 1;
+}
+.kaarya-brand .karya-mark {
+  flex: none;
+  border-radius: 25%;
+  box-shadow: inset 0 0 0 1px #1d1d270a, 0 2px 4px #13131a12;
+}
+.kaarya-brand .kaarya-wordmark {
+  font: 800 1.04em/1 var(--display);
+  letter-spacing: -.048em;
+}
+.kaarya-brand .kaarya-wordmark > span {
+  font-weight: 620;
+  letter-spacing: -.035em;
+}
