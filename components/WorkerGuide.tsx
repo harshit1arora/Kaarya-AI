@@ -64,8 +64,17 @@ export function WorkerGuide({
     latest && latest.stepId === step?.id && !answered ? latest : undefined;
   const editable =
     !!task && task.state !== "Reviewed" && task.state !== "Expert Review";
+  const asked = pack?.fields.filter((f) => f.stepId === step?.id) ?? [];
+  const reading = task?.evidence.some((e) => e.stepId === step?.id && e.status === "processing" && !e.supersededBy);
+  const conflict = task?.conflicts.find((c) => !c.resolved && asked.some((f) => f.id === c.fieldId));
+  const found = asked
+    .filter((f) => task?.fields[f.id]?.state === "ai-extracted")
+    .map((f) => [f.label, task?.fields[f.id]?.value, task?.fields[f.id]?.unit].filter((x) => x != null && x !== "").join(" "));
   // A manager approves the record only, so never call them an expert.
   const reviewer = task?.managerName ? "manager" : "reviewer";
+  const disagree = !conflict ? "" :
+    `Your sources disagree on ${asked.find((f) => f.id === conflict.fieldId)?.label}: ${conflict.values.map((v) => v.value).join(" or ")}. Check evidence and choose the right one.`;
+  const readBack: string = found.length ? `I read ${found.join(", ")}. Check evidence and confirm it.` : "";
   const hint = !task
     ? "Your manager assigns work here. Refresh to check for a new task."
     : task.state === "Reviewed"
@@ -76,11 +85,16 @@ export function WorkerGuide({
           ? "Check the readings and their sources before sending your report."
           : recording
             ? "Listening. Stop recording when you finish."
+            : reading
+              ? "Reading your photo or document. This takes a few seconds."
+            : conflict
+              ? disagree
             : reply
               ? reply.text
               : task.correction && !task.correction.resolved
                 ? `Your ${reviewer} requested a correction. Check the feedback below.`
-                : (begun && issue?.reason) ||
+                : readBack ||
+                  (begun && issue?.reason) ||
                   instruction ||
                   issue?.reason ||
                   "Check your evidence and complete this step.";
@@ -109,8 +123,12 @@ export function WorkerGuide({
   // What the companion would say now: a new reply, or the step it just moved to.
   const line: Line | null = !editable
     ? null
+    : conflict
+      ? { key: "conflict:" + conflict.id + ":" + conflict.values.length, text: disagree }
     : reply
       ? { key: "reply:" + reply.id, text: reply.text }
+    : readBack && !reading && !task?.correction
+      ? { key: "read:" + task!.id + ":" + step?.id + ":" + readBack, text: readBack }
       : step && instruction
         ? { key: "step:" + task!.id + ":" + step.id, text: step.title + ". " + instruction }
         : null;
