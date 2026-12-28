@@ -22,5 +22,7 @@ services:
         sync: false
       - key: SARVAM_API_KEY
         sync: false
+      - key: GROK_API_KEYS
+        sync: false
       - key: FRONTEND_ORIGIN
         sync: false

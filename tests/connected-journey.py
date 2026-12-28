@@ -274,7 +274,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="kaarya-connected-", ignore_cleanup_errors=True) as work:
         work = Path(work)
         backend = {**clean, "DATABASE_URL": "sqlite:///" + (work / "test.db").as_posix(),
-                   "LOCAL_STORAGE_DIR": str(work / "objects"), "FRONTEND_ORIGIN": SITE, "SARVAM_API_KEY": ""}
+                   "LOCAL_STORAGE_DIR": str(work / "objects"), "FRONTEND_ORIGIN": SITE, "SARVAM_API_KEY": "", "GROK_API_KEYS": ""}
         site = {**clean, "NEXT_PUBLIC_BACKEND_URL": API, "KAARYA_LOCAL_DATA": str(work / "accounts"),
                 "KARYA_SESSION_SECRET": secrets.token_hex(32), "KAARYA_ADMIN_VERIFIER": f"{salt}:{verifier}",
                 "SARVAM_API_KEY": "", "NEXT_TELEMETRY_DISABLED": "1"}

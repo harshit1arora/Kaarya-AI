@@ -34,31 +34,15 @@ def test_supabase_storage_requests_and_signed_url(monkeypatch):
     assert len(seen) == 3
 
 
-def test_sarvam_adapter_submit_poll_and_transcribe(monkeypatch):
+def test_sarvam_transcribes(monkeypatch):
     monkeypatch.setenv("SARVAM_API_KEY", "test-key")
-    seen = []
 
     def respond(request):
-        seen.append(request)
         assert request.headers["api-subscription-key"] == "test-key"
-        if request.url.path.endswith("/extract"):
-            assert request.headers["idempotency-key"] == "evidence-1"
-            assert b"meter_serial" in request.content
-            return httpx.Response(200, json={"job_id": "job-1"})
-        if request.url.path.endswith("/status"):
-            return httpx.Response(200, json={"status": "completed"})
-        if request.url.path.endswith("/results"):
-            return httpx.Response(200, json={"result": {"meter_serial": "M-42"}})
         assert request.url.path.endswith("/speech-to-text")
         assert b"saaras:v4" in request.content
         return httpx.Response(200, json={"transcript": "meter serial M-42"})
 
     client_type = httpx.Client
     monkeypatch.setattr(processing.httpx, "Client", lambda **kwargs: client_type(transport=httpx.MockTransport(respond)))
-    from pathlib import Path
-    from app.schemas import TaskPackSpec
-    pack = TaskPackSpec.model_validate_json((Path(__file__).parents[1] / "packs/synthetic-meter.json").read_text(encoding="utf-8"))
-    assert processing.vision_submit(b"png-bytes", "image/png", pack, "identity", "evidence-1") == "job-1"
-    assert processing.vision_poll("job-1") == ("completed", {"result": {"meter_serial": "M-42"}})
     assert processing.transcribe(b"audio-bytes", "audio/webm", "hi-IN") == ("meter serial M-42", "sarvam-stt")
-    assert len(seen) == 4

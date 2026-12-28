@@ -25,7 +25,7 @@ export interface LiveTask {
   version: number;
   synthetic: boolean;
   fields: Record<string, { fieldId: string; value: string | number | boolean | null; unit?: string; state: string; confidence?:number|null; derivedFrom?:string[]; evidenceId?: string }>;
-  evidence: Array<{ id: string; stepId: string; type: string; label: string; mime?: string | null; quality: string; status: string; supersededBy?: string; dataUrl?: string; transcript?: string; extracted?: Array<{ fieldId: string; value: string | number; confidence: number | null }> }>;
+  evidence: Array<{ id: string; stepId: string; type: string; label: string; mime?: string | null; quality: string; status: string; providerStatus?: string | null; supersededBy?: string; dataUrl?: string; transcript?: string; extracted?: Array<{ fieldId: string; value: string | number; confidence: number | null }> }>;
   calculations?: Array<{ id: string; label: string; value: number | null }>;
   conflicts: Array<{ id: string; fieldId: string; resolved: boolean; values: Array<{ value: string | number; evidenceId: string; candidateId: string }> }>;
   escalations: Array<{ id: string; workerRequest: string; status: string }>;

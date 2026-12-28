@@ -26,6 +26,7 @@ from app.schemas import TaskPackSpec
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     # Never send unit-test uploads to a configured Supabase project.
+    monkeypatch.delenv("GROK_API_KEYS", raising=False)
     monkeypatch.delenv("SUPABASE_URL", raising=False)
     monkeypatch.delenv("SUPABASE_SECRET_KEY", raising=False)
     monkeypatch.setenv("KAARYA_ENV", "test")
@@ -398,16 +399,11 @@ def test_audio_is_retained_when_speech_service_is_missing(client, monkeypatch):
     assert api.get(path + "/fields/meter_serial/candidates").json()
 
 
-def test_async_vision_poll_and_human_confirmation(client, monkeypatch):
-    from app import processing
-    monkeypatch.setattr(processing, "vision_submit", lambda *args: "job-1")
-    polls = iter([("pending", None), ("completed", {
-        "result": {"meter_serial": "M-42"},
-        "annotations": {"meter_serial": {"confidence": 0.94, "sources": [{"page": 1}]}}
-    })])
-    monkeypatch.setattr(processing, "vision_poll", lambda job_id: next(polls))
+def photo_task(client, code):
+    """A task whose first step has one photo waiting to be read."""
     api, acting = client
-    task = api.post("/api/v1/tasks", json={"code": "VISION-1", "title": "Vision test",
+    acting["id"] = "admin"
+    task = api.post("/api/v1/tasks", json={"code": code, "title": "Vision test",
         "packId": "synthetic-meter-check", "packVersion": "1.0.0-synthetic",
         "assigneeId": "worker", "reviewerId": "reviewer"}).json()
     acting["id"] = "worker"
@@ -417,27 +413,45 @@ def test_async_vision_poll_and_human_confirmation(client, monkeypatch):
         data={"step_id": "identity", "type": "photo", "label": "Plate"})
     assert uploaded.status_code == 200, uploaded.text
     task = uploaded.json()
-    evidence_id = task["evidence"][-1]["id"]
     assert task["evidence"][-1]["status"] == "processing"
-    pending = command(api, path + f"/evidence/{evidence_id}/process", task["version"])
-    assert pending.status_code == 200 and pending.json()["version"] == task["version"]
-    complete = command(api, path + f"/evidence/{evidence_id}/process", task["version"])
-    assert complete.status_code == 200, complete.text
-    task = complete.json()
-    assert task["evidence"][-1]["status"] == "ready"
-    assert task["evidence"][-1]["extracted"][0]["confidence"] == 0.94
+    return api, path, task, path + f"/evidence/{task['evidence'][-1]['id']}/process"
+
+
+def test_photo_value_needs_human_confirmation(client, monkeypatch):
+    monkeypatch.setenv("GROK_API_KEYS", "gsk_test")
+    monkeypatch.setattr("app.vision.read", lambda *args: {"meter_serial": {"value": "M-42", "seen": "Serial M-42"}})
+    api, path, task, process = photo_task(client, "VISION-1")
+    task = command(api, process, task["version"]).json()
+    assert task["evidence"][-1]["status"] == "ready" and task["evidence"][-1]["providerStatus"] == "completed"
     assert task["fields"]["meter_serial"]["state"] == "ai-extracted"
+    assert task["evidence"][-1]["extracted"][0]["matchedText"] == "Serial M-42"
     candidate = api.get(path + "/fields/meter_serial/candidates").json()[0]
     confirmed = command(api, path + "/fields/meter_serial/confirm", task["version"],
                         json_body={"candidateId": candidate["id"]})
-    assert confirmed.status_code == 200, confirmed.text
     assert confirmed.json()["fields"]["meter_serial"]["state"] == "confirmed"
 
 
-def test_pending_vision_blocks_step_and_superseded_job_is_ignored(client, monkeypatch):
-    from app import processing
+def test_photo_is_not_left_waiting_when_no_key_works(client, monkeypatch):
+    monkeypatch.setenv("GROK_API_KEYS", "gsk_test")
+    monkeypatch.setattr("app.vision.read", lambda *args: None)
+    monkeypatch.setattr("app.processing.local_ocr", lambda content: "")
+    api, _, task, process = photo_task(client, "VISION-2")
+    task = command(api, process, task["version"]).json()
+    assert task["evidence"][-1]["status"] == "ready" and task["evidence"][-1]["providerStatus"] == "failed"
 
-    monkeypatch.setattr(processing, "vision_submit", lambda *args: "job-pending")
+
+def test_photo_is_paid_for_once_when_saving_is_refused(client, monkeypatch):
+    calls = []
+    monkeypatch.setenv("GROK_API_KEYS", "gsk_test")
+    monkeypatch.setattr("app.vision.read", lambda *args: calls.append(1) or {"meter_serial": {"value": "M-42", "seen": "Serial M-42"}})
+    api, _, task, process = photo_task(client, "VISION-3")
+    assert command(api, process, task["version"] - 1).status_code == 409
+    assert command(api, process, task["version"]).json()["evidence"][-1]["status"] == "ready"
+    assert len(calls) == 1
+
+
+def test_pending_vision_blocks_step_and_superseded_job_is_ignored(client, monkeypatch):
+    monkeypatch.setenv("GROK_API_KEYS", "gsk_test")
     api, acting = client
     task = api.post("/api/v1/tasks", json={"code": "PENDING-1", "title": "Pending test",
         "packId": "synthetic-meter-check", "packVersion": "1.0.0-synthetic",
@@ -452,7 +466,7 @@ def test_pending_vision_blocks_step_and_superseded_job_is_ignored(client, monkey
     old_id = task["evidence"][-1]["id"]
     assert any(r["ruleId"] == f"processing/{old_id}" for r in api.get(path + "/validation").json()["outcomes"])
     assert command(api, path + "/steps/identity/complete", task["version"]).status_code == 409
-    monkeypatch.setattr(processing, "vision_submit", lambda *args: None)
+    monkeypatch.delenv("GROK_API_KEYS")
     replacement = command(api, path + "/evidence", task["version"],
         files={"file": ("retake.png", photo(), "image/png")},
         data={"step_id": "identity", "type": "photo", "label": "Retake", "supersedes": old_id})
@@ -460,7 +474,7 @@ def test_pending_vision_blocks_step_and_superseded_job_is_ignored(client, monkey
     task = replacement.json()
     assert task["evidence"][0]["supersededBy"] == task["evidence"][1]["id"]
     assert not any(r["ruleId"] == f"processing/{old_id}" for r in api.get(path + "/validation").json()["outcomes"])
-    monkeypatch.setattr(processing, "vision_poll", lambda *args: pytest.fail("superseded job was polled"))
+    monkeypatch.setattr("app.vision.read", lambda *args: pytest.fail("a replaced photo was read"))
     ignored = command(api, path + f"/evidence/{old_id}/process", task["version"])
     assert ignored.status_code == 200 and ignored.json()["version"] == task["version"]
 
@@ -717,3 +731,31 @@ def test_task_list_does_not_slow_down_with_more_tasks(client):
         assert row == single
     acting["id"] = "worker"
     assert len(api.get("/api/v1/tasks").json()) == 6
+
+
+def test_one_slow_upload_does_not_freeze_everyone(client, monkeypatch):
+    import asyncio
+    import httpx
+    api, acting = client
+    pack = json.loads((Path(__file__).parents[1] / "packs/synthetic-meter.json").read_text(encoding="utf-8"))
+    task = api.post("/api/v1/tasks", json={"code": "SLOW-1", "title": "Slow", "packId": pack["id"], "packVersion": pack["version"],
+                                           "assigneeId": "worker", "reviewerId": "reviewer"}).json()
+    acting["id"] = "worker"
+    monkeypatch.setattr("app.storage.put", lambda *args: time.sleep(1.5))
+    monkeypatch.setenv("GROK_API_KEYS", "gsk_test")
+
+    async def both():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as web:
+            upload = asyncio.create_task(web.post(
+                f"/api/v1/tasks/{task['id']}/evidence", data={"step_id": pack["steps"][0]["id"], "type": "photo", "label": "Plate"},
+                files={"file": ("plate.png", photo(), "image/png")}, headers={"If-Match": str(task["version"]), "Idempotency-Key": "slow-1"}))
+            await asyncio.sleep(0.5)
+            started = time.monotonic()
+            health = await web.get("/health")
+            waited = time.monotonic() - started
+            assert not upload.done()
+            return health, waited, await upload
+
+    health, waited, uploaded = asyncio.run(both())
+    assert health.status_code == 200 and waited < 0.7, waited
+    assert uploaded.status_code == 200, uploaded.text

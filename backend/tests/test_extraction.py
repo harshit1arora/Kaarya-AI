@@ -3,7 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from app.processing import extract_fields, vision_value
+from app.processing import extract_fields
+from app.vision import clean
 from app.schemas import TaskPackSpec
 
 PACK = TaskPackSpec.model_validate(json.loads((Path(__file__).parents[1] / "packs/synthetic-meter.json").read_text(encoding="utf-8")))
@@ -174,10 +175,10 @@ def test_doubtful_natural_answers_ask_again(text, step):
 def test_photo_values_must_fit_the_checklist():
     seal = next(f for f in SPOKEN_PACK.fields if f.id == "seal")
     tag = next(f for f in SPOKEN_PACK.fields if f.id == "tag")
-    assert vision_value(seal, "intact") == "Intact"
-    assert vision_value(seal, "slightly open") is None
-    assert vision_value(tag, " FX-17 ") == "FX-17"
-    assert vision_value(tag, "  ") is None and vision_value(tag, None) is None
+    assert clean(seal, "intact") == "Intact"
+    assert clean(seal, "slightly open") is None
+    assert clean(tag, " FX-17 ") == "FX-17"
+    assert clean(tag, "  ") is None and clean(tag, None) is None
 
 
 def test_spoken_code_matches_the_printed_one():

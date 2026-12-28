@@ -75,6 +75,11 @@ export function WorkerGuide({
     dark: `That ${file} is too dark. Add some light and take it again.`,
     glare: `That ${file} has too much glare. Change the angle and take it again.`,
   } as Record<string, string>)[newest?.quality ?? ""];
+  // Say so when a photo was checked and nothing was found, or it looks as if nobody looked at it.
+  const missing = asked.filter((f) => f.required && f.sourceKind !== "calculated" && task?.fields[f.id]?.value == null).map((f) => f.label);
+  const notFound = newest && newest.type !== "audio" && newest.status === "ready" && newest.providerStatus && !newest.extracted?.length && missing.length
+    ? `I checked that ${file} but couldn't find ${missing.length > 2 ? "the values for this step" : missing.join(" or ")} in it. Tell me the value, or take a clearer photo of it.`
+    : "";
   const conflict = task?.conflicts.find((c) => !c.resolved && asked.some((f) => f.id === c.fieldId));
   const found = asked
     .filter((f) => task?.fields[f.id]?.state === "ai-extracted")
@@ -100,6 +105,8 @@ export function WorkerGuide({
               ? disagree
             : badFile
               ? badFile
+            : notFound
+              ? notFound
             : reply
               ? reply.text
               : task.correction && !task.correction.resolved
@@ -138,6 +145,8 @@ export function WorkerGuide({
       ? { key: "conflict:" + conflict.id + ":" + conflict.values.length, text: disagree }
     : badFile && !task?.correction
       ? { key: "file:" + newest!.id, text: badFile }
+    : notFound && !reading && !task?.correction
+      ? { key: "missed:" + newest!.id, text: notFound }
     : reply
       ? { key: "reply:" + reply.id, text: reply.text }
     : readBack && !reading && !task?.correction

@@ -144,7 +144,9 @@ export default function LiveWorkspace() {
   useEffect(() => {
     if (!task || !pack) return;
     let cancelled = false;
-    Promise.all(pack.fields.map(async (f) => [f.id, await request<Candidate[]>(`/api/v1/tasks/${task.id}/fields/${f.id}/candidates`)] as const))
+    // Keeps trying through a short outage: without these values the worker has nothing to confirm.
+    whileWaking(async () => cancelled ? [] : Promise.all(pack.fields.map(async (f) =>
+      [f.id, await request<Candidate[]>(`/api/v1/tasks/${task.id}/fields/${f.id}/candidates`)] as const)))
       .then((rows) => { if (!cancelled) setCandidates(Object.fromEntries(rows)); })
       .catch((e) => { if (!cancelled) setError(message(e)); });
     return () => { cancelled = true; };
@@ -403,7 +405,7 @@ export default function LiveWorkspace() {
   useEffect(() => {
     if (!task || !editable || task.readyForReview !== undefined) return;
     let cancelled = false;
-    request<{taskVersion:number;readyForReview:boolean}>(`/api/v1/tasks/${task.id}/validation`)
+    whileWaking(() => request<{taskVersion:number;readyForReview:boolean}>(`/api/v1/tasks/${task.id}/validation`))
       .then(result => {
         if (!cancelled) setValidation({id:task.id,version:result.taskVersion,ready:result.readyForReview});
       }).catch(e=>{if(!cancelled)setError(message(e))});

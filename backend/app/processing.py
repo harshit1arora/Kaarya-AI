@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import io
-import json
 import os
 import re
 import unicodedata
@@ -25,7 +24,9 @@ def image_quality(content: bytes) -> dict:
     sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
     luminance = float(gray.mean())
     contrast = float(gray.std())
-    verdict = "blurred" if sharpness < 45 else "dark" if luminance < 45 else "glare" if luminance > 240 else "good"
+    # A clean white page is bright too, but its text still stands out. Glare washes the text away.
+    washed_out = luminance > 240 and contrast < 10
+    verdict = "blurred" if sharpness < 45 else "dark" if luminance < 45 else "glare" if washed_out else "good"
     return {"sharpness": round(sharpness, 2), "luminance": round(luminance, 2),
             "contrast": round(contrast, 2), "verdict": verdict,
             "reason": "Measured server-side image quality"}
@@ -63,53 +64,6 @@ def local_ocr(content: bytes) -> str:
         return pytesseract.image_to_string(image, config="--psm 11").strip()
     except (ImportError, OSError, RuntimeError):
         return ""
-
-
-def vision_submit(content: bytes, mime: str, pack: TaskPackSpec, step_id: str, evidence_id: str) -> str | None:
-    key = os.getenv("SARVAM_API_KEY")
-    fields = [f for f in pack.fields if f.stepId == step_id and f.sourceKind != "calculated"]
-    if not key or not fields:
-        return None
-    schema = {"type": "object", "properties": {
-        f.id: {"type": "number" if f.type == "number" else "boolean" if f.type == "boolean" else "string",
-               "description": f"{f.label}. {f.help or ''} {('Unit: ' + f.unit) if f.unit else ''}"
-                              f"{(' One of: ' + ', '.join(f.enumOptions)) if f.enumOptions else ''}"}
-        for f in fields}}
-    with httpx.Client(timeout=45) as client:
-        response = client.post(
-            "https://api.sarvam.ai/doc-ai/v1/job/extract",
-            headers={"api-subscription-key": key, "Idempotency-Key": evidence_id},
-            files={"file": ("evidence.png" if mime.startswith("image/") else "evidence.pdf", content, mime)},
-            data={"schema": json.dumps(schema), "language": "indic", "output_format": "json", "mode": "basic"},
-        )
-        response.raise_for_status()
-        return response.json()["job_id"]
-
-
-def vision_poll(job_id: str) -> tuple[str, dict | None]:
-    key = os.environ["SARVAM_API_KEY"]
-    with httpx.Client(timeout=30) as client:
-        response = client.get(f"https://api.sarvam.ai/doc-ai/v1/job/{job_id}/status",
-                              headers={"api-subscription-key": key})
-        response.raise_for_status()
-        status = response.json()["status"]
-        if status not in ("completed", "partially_completed"):
-            return status, None
-        result = client.get(f"https://api.sarvam.ai/doc-ai/v1/job/{job_id}/results",
-                            headers={"api-subscription-key": key})
-        result.raise_for_status()
-        return status, result.json()
-
-
-def vision_value(field, value):
-    """A value read from a photo in the form the checklist accepts, or None when it is unusable."""
-    if isinstance(value, str):
-        value = value.strip()
-    if value is None or value == "":
-        return None
-    if field.type == "enum":
-        return next((o for o in field.enumOptions or [] if o.casefold() == str(value).casefold()), None)
-    return value
 
 
 def transcribe(content: bytes, mime: str, lang: str) -> tuple[str, str]:

@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import media, processing, storage, voice
+from . import media, processing, storage, vision, voice
 from .auth import current_user, require_role
 from .db import get_db, utcnow
 from .models import Candidate, Conflict, Dossier, Escalation, Evidence, Message, Profile, Review, Task, TaskPack
@@ -51,7 +51,7 @@ def health(db: Session = Depends(get_db)):
     if os.getenv("KAARYA_ENV") == "production" and len(os.getenv("KAARYA_BRIDGE_SECRET", "")) < 32:
         return JSONResponse({"status": "not_ready", "reason": "Bridge authentication is not configured"}, status_code=503)
     return {"status": "ok", "backend": True, "speechConfigured": bool(os.getenv("SARVAM_API_KEY")),
-            "storageConfigured": storage.configured()}
+            "photoReadingConfigured": bool(vision.keys()), "storageConfigured": storage.configured()}
 
 
 @app.get("/api/v1/me")
@@ -185,16 +185,17 @@ def _headers(idempotency_key: str | None, if_match: str | None) -> tuple[str | N
         raise HTTPException(400, "If-Match must be a numeric task version") from None
 
 
+# Not async: this waits on storage and the reading service, which would freeze the server for everyone else.
 @app.post("/api/v1/tasks/{task_id}/evidence")
-async def upload_evidence(task_id: str, step_id: str = Form(...), type: str = Form(...), label: str = Form(...),
-                          file: UploadFile = File(...), supersedes: str | None = Form(default=None),
-                          idempotency_key: str | None = Header(default=None), if_match: str | None = Header(default=None),
-                          db: Session = Depends(get_db), user: Profile = Depends(require_role("worker"))):
+def upload_evidence(task_id: str, step_id: str = Form(...), type: str = Form(...), label: str = Form(...),
+                    file: UploadFile = File(...), supersedes: str | None = Form(default=None),
+                    idempotency_key: str | None = Header(default=None), if_match: str | None = Header(default=None),
+                    db: Session = Depends(get_db), user: Profile = Depends(require_role("worker"))):
     task = get_task(db, task_id, user, write=True)
     pack = pack_for(db, task)
     if step_id not in {s.id for s in pack.steps} or type not in ("photo", "audio", "document", "form"):
         raise HTTPException(422, "Unknown step or evidence type")
-    content = await file.read(16 * 1024 * 1024 + 1)
+    content = file.file.read(16 * 1024 * 1024 + 1)
     if not content or len(content) > 16 * 1024 * 1024:
         raise HTTPException(413, "Evidence must be 1 byte to 16 MiB")
     mime = (file.content_type or "application/octet-stream").split(";")[0].strip().lower()
@@ -246,11 +247,7 @@ async def upload_evidence(task_id: str, step_id: str = Form(...), type: str = Fo
         old.superseded_by = evidence_id
     db.flush()
     if (mime.startswith("image/") and quality == "good") or (mime == "application/pdf" and quality != "unreadable"):
-        try:
-            evidence.provider_job_id = processing.vision_submit(content, mime, pack, step_id, evidence_id)
-        except Exception:
-            evidence.notes = "Vision service unavailable; local OCR or manual confirmation required"
-        if evidence.provider_job_id:
+        if vision.can_read(pack, step_id):  # read by process_evidence, so the upload itself stays quick
             evidence.status = "processing"
             evidence.provider_status = "pending"
             evidence.service = "vision-ocr"
@@ -272,59 +269,75 @@ async def upload_evidence(task_id: str, step_id: str = Form(...), type: str = Fo
     return task_view(db, get_task(db, task_id, user))
 
 
+# Readings not yet saved, and those under way, so asking again never pays for the same photo twice.
+_readings: dict[str, dict] = {}
+_reading_now: set[str] = set()
+
+
 @app.post("/api/v1/tasks/{task_id}/evidence/{evidence_id}/process")
 def process_evidence(task_id: str, evidence_id: str, idempotency_key: str | None = Header(default=None),
                      if_match: str | None = Header(default=None), db: Session = Depends(get_db),
                      user: Profile = Depends(require_role("worker"))):
+    def waiting(task):
+        evidence = next((e for e in task.evidence if e.id == evidence_id), None)
+        if not evidence:
+            raise HTTPException(404, "Evidence not found")
+        return evidence if evidence.status == "processing" and not evidence.superseded_by else None
+
+    task = get_task(db, task_id, user)
+    evidence = waiting(task)
+    if not evidence or evidence_id in _reading_now:
+        return task_view(db, task)
+    pack = pack_for(db, task)
+    reading = _readings.get(evidence_id)
+    if not reading:
+        _reading_now.add(evidence_id)
+        try:
+            object_key, mime, step_id = evidence.object_key, evidence.mime, evidence.step_id
+            db.rollback()  # reading takes seconds: hold no lock or database connection meanwhile
+            try:
+                content = storage.get(object_key)
+            except Exception:
+                raise HTTPException(502, "The saved file could not be opened; retry later") from None
+            values = vision.read(content, mime, pack, step_id)
+            if values is None and mime.startswith("image/"):
+                ocr = processing.extract_fields(processing.local_ocr(content), pack, step_id)
+            else:
+                ocr = []
+            if len(_readings) > 100:
+                _readings.clear()
+            reading = _readings[evidence_id] = {"values": values, "ocr": ocr}
+        finally:
+            _reading_now.discard(evidence_id)
+    db.expire_all()
     task = get_task(db, task_id, user, write=True)
-    evidence = next((e for e in task.evidence if e.id == evidence_id), None)
+    evidence = waiting(task)
     if not evidence:
-        raise HTTPException(404, "Evidence not found")
-    if evidence.superseded_by:
-        return task_view(db, task)
-    if evidence.status != "processing" or not evidence.provider_job_id:
-        return task_view(db, task)
-    try:
-        status, result = processing.vision_poll(evidence.provider_job_id)
-    except Exception:
-        raise HTTPException(502, "Vision status check failed; retry later") from None
-    if status in ("pending", "running"):
         return task_view(db, task)
     key, version = _headers(idempotency_key, if_match)
+    status = "failed" if reading["values"] is None else "completed"
     if not mutation(db, task, user, key, version, {"evidenceId": evidence_id, "providerStatus": status}):
         return task_view(db, task)
     evidence.provider_status = status
     evidence.status = "ready"
-    if result and isinstance(result.get("result"), dict):
-        pack = pack_for(db, task)
-        extracted = []
-        for field in pack.fields:
-            if field.stepId != evidence.step_id or field.sourceKind == "calculated":
-                continue
-            value = processing.vision_value(field, result["result"].get(field.id))
-            if value is None:
-                continue
-            annotation = (result.get("annotations") or {}).get(field.id) or {}
-            confidence = annotation.get("confidence")
-            extracted.append({"fieldId": field.id, "value": value, "unit": field.unit,
-                              "confidence": confidence, "matchedText": "", "rule": "sarvam-vision",
-                              "sources": annotation.get("sources") or []})
-            add_candidate(db, task, field.id, evidence, value, field.unit, confidence,
-                          field.sourceKind, extractor="sarvam-vision", tolerance=field.conflictTolerance)
-        evidence.extracted = extracted
-        evidence.notes = "Sarvam Vision extraction; each value requires human confirmation"
+    if status == "completed":
+        extracted = [{"fieldId": field_id, "value": found["value"], "unit": field_by_id(pack, field_id).unit,
+                      "confidence": None, "matchedText": found["seen"], "rule": "ai-vision"}
+                     for field_id, found in reading["values"].items()]
+        evidence.notes = "Read by AI; each value requires human confirmation"
     else:
-        fallback = processing.local_ocr(storage.get(evidence.object_key)) if evidence.mime and evidence.mime.startswith("image/") else ""
-        extracted = processing.extract_fields(fallback, pack_for(db, task), evidence.step_id) if fallback else []
-        evidence.extracted = extracted
-        for value in extracted:
-            spec = field_by_id(pack_for(db, task), value["fieldId"])
-            add_candidate(db, task, spec.id, evidence, value["value"], value.get("unit"), None,
-                          spec.sourceKind, value.get("matchedText"), "local-ocr", tolerance=spec.conflictTolerance)
-        evidence.notes = f"Vision {status}; local OCR used" if fallback else f"Vision {status}; manual review required"
+        extracted = reading["ocr"]
+        evidence.notes = "Photo reading unavailable; " + ("local OCR used" if extracted else "manual review required")
+    evidence.extracted = extracted
+    for value in extracted:
+        spec = field_by_id(pack, value["fieldId"])
+        add_candidate(db, task, spec.id, evidence, value["value"], value.get("unit"), None, spec.sourceKind,
+                      value.get("matchedText"), "ai-vision" if status == "completed" else "local-ocr",
+                      tolerance=spec.conflictTolerance)
     audit(db, task, "vision-ocr", "Vision processing completed", {"evidenceId": evidence.id,
                                                                    "providerStatus": status})
     finish(db, task)
+    _readings.pop(evidence_id, None)
     db.expire_all()
     return task_view(db, get_task(db, task_id, user))
 
