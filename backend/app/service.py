@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from . import storage
 from .db import utcnow
@@ -137,6 +137,19 @@ def add_candidate(db: Session, task: Task, field_id: str, evidence: Evidence, va
                             candidate_ids=[other.id, candidate.id]))
     db.flush()
     return candidate
+
+
+def task_views(db: Session, query) -> list[dict]:
+    """Many tasks at once. Reading each task's records separately took 10 seconds for six tasks on the live server."""
+    parts = (Task.evidence, Task.candidates, Task.conflicts, Task.escalations, Task.messages, Task.reviews, Task.audit)
+    tasks = db.scalars(query.options(*(selectinload(part) for part in parts))).all()
+    people = {t.assignee_id for t in tasks} | {t.reviewer_id for t in tasks} | {r.reviewer_id for t in tasks for r in t.reviews}
+    # Held until the views are built, because the session forgets rows nobody refers to.
+    held = [db.scalars(select(Profile).where(Profile.user_id.in_(people))).all(),
+            db.scalars(select(TaskPack).where(TaskPack.id.in_({t.pack_id for t in tasks}))).all()] if tasks else []
+    views = [task_view(db, task, urls=False) for task in tasks]
+    del held
+    return views
 
 
 def task_view(db: Session, task: Task, *, urls: bool = True) -> dict:

@@ -19,7 +19,7 @@ from .db import get_db, utcnow
 from .models import Candidate, Conflict, Dossier, Escalation, Evidence, Message, Profile, Review, Task, TaskPack
 from .rules import authority_request, evaluate, field_by_id, ready_for_review, step_digest, correction_request
 from .schemas import CandidateChoice, CandidateIn, EscalationIn, ReviewIn, TaskCreate, TaskPackSpec, TurnIn, UserRoleIn
-from .service import add_candidate, already_applied, audit, dossier_content, finish, get_task, iso, mutation, pack_for, task_view, uid
+from .service import add_candidate, already_applied, audit, dossier_content, finish, get_task, iso, mutation, pack_for, task_view, task_views, uid
 
 
 app = FastAPI(title="KAARYA AI backend", version="1.0.0")
@@ -158,7 +158,7 @@ def list_tasks(db: Session = Depends(get_db), user: Profile = Depends(current_us
         query = query.where(Task.assignee_id == user.user_id)
     elif user.role == "reviewer":
         query = query.where(Task.reviewer_id == user.user_id)
-    return [task_view(db, task, urls=False) for task in db.scalars(query).all()]
+    return task_views(db, query)
 
 
 @app.get("/api/v1/tasks/versions")

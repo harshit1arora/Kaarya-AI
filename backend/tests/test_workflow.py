@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -694,3 +694,26 @@ def test_manager_access_ends_when_the_address_is_removed(monkeypatch):
     assert role() == "admin"
     monkeypatch.setenv("KAARYA_ADMIN_EMAILS", "someone@example.invalid")
     assert role() == "worker"
+
+
+def test_task_list_does_not_slow_down_with_more_tasks(client):
+    api, acting = client
+    pack = json.loads((Path(__file__).parents[1] / "packs/synthetic-meter.json").read_text(encoding="utf-8"))
+    seen = []
+    engine = api.app.state.test_session_factory.kw["bind"]
+    event.listen(engine, "before_cursor_execute", lambda *args: seen.append(args[2]))
+    counts = []
+    for number in range(6):
+        task = api.post("/api/v1/tasks", json={"code": f"L-{number}", "title": f"List {number}", "packId": pack["id"],
+                                               "packVersion": pack["version"], "assigneeId": "worker", "reviewerId": "reviewer"})
+        assert task.status_code == 201, task.text
+        seen.clear()
+        rows = api.get("/api/v1/tasks").json()
+        counts.append(len(seen))
+        assert len(rows) == number + 1
+    assert counts[0] == counts[-1] <= 11  # sign-in, tasks, seven kinds of record, people, checklists
+    for row in rows:
+        single = api.get("/api/v1/tasks/" + row["id"]).json()
+        assert row == single
+    acting["id"] = "worker"
+    assert len(api.get("/api/v1/tasks").json()) == 6
