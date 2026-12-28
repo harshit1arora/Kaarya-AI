@@ -1,5 +1,6 @@
 "use client";
 
+import { accepts, byNextAction, evidenceKinds, fileIssue, needsCorrection, stepBlocker, type FileKind } from "@/lib/workflow-ui";
 import { RoomInput } from "@/components/VoiceRoom";
 import { Workspace,SpaceHeader } from "@/components/Workspace";
 import { roleTasks } from "@/lib/role-tasks";
@@ -17,7 +18,8 @@ type PackSummary = Pick<LivePack, "id" | "version" | "title" | "synthetic">;
 type Candidate = { id: string; evidenceId: string; value: string | number; status: string; confidence: number | null };
 
 function message(error: unknown): string {
-  if (error instanceof Error && error.name === "TimeoutError") return "The assignment server took too long to respond. Please try again.";
+  if (error instanceof Error && error.name === "TimeoutError") return "The server is taking too long. Refresh to check what was saved before trying again.";
+  if (error instanceof TypeError) return "Connection interrupted. Refresh to check your saved work.";
   return error instanceof Error ? error.message : String(error);
 }
 
@@ -58,6 +60,8 @@ export default function LiveWorkspace() {
   const [note, setNote] = useDraft(stepKey, "");
   const [transcriptEvidenceId, setTranscriptEvidenceId] = useDraft(stepKey, "");
   const [fieldEntry, setFieldEntry] = useDraft<Record<string, string>>(taskKey, {});
+  const [kind, setKind] = useDraft<FileKind | "">(stepKey, "");
+  const [syncWarning, setSyncWarning] = useState("");
   const selection = useRef(0);
   const [switching, setSwitching] = useState(false);
   const locked = task?.state === "Reviewed" || task?.state === "Expert Review";
@@ -110,9 +114,9 @@ export default function LiveWorkspace() {
       taskList.sort((a,b)=>match(b)-match(a));
     }
     if (me.role !== "worker") { window.location.replace("/admin"); return; }
+    taskList.sort(byNextAction);
     setIdentity(me); setTasks(taskList);
     const id = taskList.find(t=>t.id===selectedId)?.id ??
-      taskList.find(t=>t.state==="In Progress" && t.reviewer.remarks)?.id ??
       taskList.find(t=>t.state==="Assigned" || t.state==="In Progress")?.id ?? taskList[0]?.id;
     if (id) await selectTask(id);
     else { setTask(null); setPack(null); }
@@ -147,28 +151,37 @@ export default function LiveWorkspace() {
       syncing.current = true;
       try {
         const latest = await request<TaskVersion[]>("/api/v1/tasks/versions");
-        const changed = changedTasks(s.tasks, latest);
+        setSyncWarning("");
+        // Compare against the open detail, even if a previous list request succeeded
+        // but the subsequent detail request failed.
+        const changed = changedTasks(s.tasks.map(row => row.id === s.task?.id ? s.task : row), latest);
         if (!changed.length) return;
         const fresh = syncState.current;
         if (fresh.busy || fresh.switching || fresh.recording) return;
+        const ticket = selection.current;
         const updated = await request<LiveTask[]>("/api/v1/tasks");
-        setTasks(updated);
+        if (selection.current !== ticket || syncState.current.busy || syncState.current.switching || syncState.current.recording) return;
+        setTasks(rows => updated.map(t => {
+          const existing = rows.find(row => row.id === t.id);
+          return existing && existing.version > t.version ? existing : t;
+        }).sort(byNextAction));
         if (!fresh.task && updated.length) {
-          await selectTask(updated[0].id);
+          await selectTask([...updated].sort(byNextAction)[0].id);
           return;
         }
         if (fresh.task && changed.includes(fresh.task.id)) {
           const next = await request<LiveTask>(`/api/v1/tasks/${fresh.task.id}`);
           setTask(current => current?.id === next.id && current.version < next.version ? next : current);
         }
-      } catch { /* the next tick retries; actions still report their own errors */ }
+      } catch { setSyncWarning("Could not check for updates. Retrying automatically."); }
       finally { syncing.current = false; }
     }
     const timer = setInterval(() => void sync(), 15000);
     const wake = () => void sync();
     window.addEventListener("focus", wake);
+    window.addEventListener("online", wake);
     document.addEventListener("visibilitychange", wake);
-    return () => { clearInterval(timer); window.removeEventListener("focus", wake);
+    return () => { clearInterval(timer); window.removeEventListener("focus", wake); window.removeEventListener("online", wake);
                    document.removeEventListener("visibilitychange", wake); };
   }, [identity, selectTask]);
 
@@ -240,8 +253,19 @@ export default function LiveWorkspace() {
           const updated = await mutate(task, path, body, id);
           setTask(current => current?.id === updated.id ? updated : current);
         } catch (e) {
-          if (!(e instanceof TypeError) || finalAction) throw e;
-          await queue(command, id);
+          if (e instanceof TypeError && !navigator.onLine && !finalAction) {
+            await queue(command, id);
+          } else if (e instanceof TypeError || (e instanceof Error && e.name === "TimeoutError") ||
+                     (e instanceof ApiError && (e.status === 409 || e.status >= 500))) {
+            // A lost response may follow a successful write. Never blindly replay it.
+            const latest = await request<LiveTask>("/api/v1/tasks/" + task.id);
+            if (latest.version > task.version) {
+              setTask(current => current?.id === latest.id && current.version < latest.version ? latest : current);
+              setNotice("The record changed. Check your saved evidence before trying again.");
+              return false;
+            }
+            throw e;
+          } else throw e;
         }
       }
       return true;
@@ -251,8 +275,10 @@ export default function LiveWorkspace() {
     } finally { setBusy(false); }
   }
 
-  async function capture(file: File, type: string, supersedes?: string) {
-    if (!task) return;
+  async function capture(file: File, type: FileKind, supersedes?: string) {
+    if (!task || busy || switching || recording) return;
+    const problem = fileIssue(type, file);
+    if (problem) { setError(problem); return; }
     const stepId = task.currentStepId;
     const id = crypto.randomUUID();
     const command = { taskId: task.id, baseVersion: task.version, path: "/evidence",
@@ -339,7 +365,43 @@ export default function LiveWorkspace() {
   const needsFix = editable && (task?.correction || (task?.state==="In Progress" && task.reviewer.remarks));
   const onHome=identity?.role==="worker" && !working;
   const feedback=task?.correction?.resolved ? "" : needsFix && task?.reviewer.remarks;
-  const refreshList=()=>{setError("");void refresh(task?.id).catch(e=>setError(message(e)))};
+  async function refreshList() {
+    if (busy || switching || recording) return;
+    setBusy(true);
+    setError("");
+    try {
+      await refresh(task?.id);
+      setSyncWarning("");
+    } catch (e) { setError(message(e)); }
+    finally { setBusy(false); }
+  }
+  const required = evidenceKinds(currentStep);
+  const fileKind = kind;
+  // Let the checklist choose the next missing source unless the worker overrides it.
+  const accept = fileKind ? accepts[fileKind] : "image/png,image/jpeg,image/webp,application/pdf";
+  const kindPicker = required.length > 0 && (
+    <select className="select select-sm" aria-label="Evidence type" value={fileKind}
+      disabled={busy || switching || recording} onChange={e=>setKind(e.target.value as FileKind)}>
+      <option value="">Automatic · Follow checklist</option>
+      {(["photo","document","form"] as const).map(k =>
+        <option key={k} value={k}>{k === "photo" ? "Photo" : k === "form" ? "Form" : "Document"}{required.includes(k) ? " · Required" : ""}</option>)}
+    </select>
+  );
+  function attach(file: File) {
+    const category = fileKind || evidenceType(file.type, currentStep, task?.evidence ?? []);
+    void capture(file, category);
+  }
+  const blocker = task && stepBlocker(task, taskPending, hasDraft);
+  const statusText = switching ? "Opening assignment…" : busy ? "Updating your task…" :
+    recording ? "Stop recording to continue." : blocker;
+  const outstanding = tasks.filter(t => t.id !== task?.id).sort(byNextAction);
+  const assignmentNotice = [outstanding.find(needsCorrection), outstanding.find(t => t.state === "Assigned")].map(nextTask => nextTask && (
+    <div key={nextTask.id} role="status" className="assignment-update">
+      <span>{needsCorrection(nextTask) ? "Correction requested" : "New assignment"} · {nextTask.title}</span>
+      <button type="button" disabled={busy || switching || recording}
+        onClick={() => void selectTask(nextTask.id)}>Open assignment</button>
+    </div>
+  ));
   const canSubmit = ready && !taskPending && !failures.length && !hasDraft && !recording;
   const immersive=working && editable && !details && !showReport && !!task && !!pack && identity?.role==="worker";
   async function recordNote(){
@@ -354,19 +416,18 @@ export default function LiveWorkspace() {
                 </select>;
   const room=immersive && task ? {
     back:()=>setWorking(false),details:()=>showDetails(true),
-    notice:<>{error&&<p role="alert">{error}</p>}{notice&&<p>{notice}</p>}{feedback&&<p>{feedback}</p>}</>,
+    notice:<>{statusText && <p role="status">{statusText}</p>}{error&&<p role="alert">{error}</p>}{notice&&<p>{notice}</p>}{feedback&&<p>{feedback}</p>}</>,
     composer:<>
       <div className="room-options">
-        {audioSelect}
+        {audioSelect}{kindPicker}
         <button disabled={busy||recording||switching} onClick={()=>showDetails(true)}>Check evidence</button>
-        <button disabled={busy||recording||switching||taskPending||hasDraft||failures.some(r=>r.stepId===task.currentStepId)}
+        <button disabled={!!statusText}
           onClick={()=>void act(`/steps/${task.currentStepId}/complete`)}>Complete step</button>
       </div>
       <RoomInput value={note} onText={setNote} send={()=>void recordNote()} disabled={busy||switching||recording}
         listening={recording} toggle={()=>void toggleRecording()} micDisabled={busy||switching}
         placeholder="Speak or type an observation" micLabel={recording?"Stop recording":"Record voice"} sendLabel="Record note"
-        file={{label:"Photo or document",accept:"image/png,image/jpeg,image/webp,application/pdf",
-          upload:file=>void capture(file,evidenceType(file.type, currentStep, task?.evidence ?? []))}}/>
+        file={{label:fileKind ? "Attach "+fileKind : "Photo or document",accept,upload:attach}}/>
     </>
   }:undefined;
   return (
@@ -381,7 +442,7 @@ export default function LiveWorkspace() {
        action={!task?"Check for assignments":locked?"View report":showReport?"Review report":feedback?"Fix observation":(task.state==="Assigned"?"Start":"Continue")+" with "+character}
        open={task?()=>{showDetails(false);setWorking(true)}:refreshList} disabled={busy||switching}
        steps={pack?.steps||[]} progress={task?.stepStatus} current={showReport?undefined:task?.currentStepId}
-       notice={<>{error&&<p role="alert">{error}</p>}{pending>0&&<p role="status">{pending} changes waiting to sync. Open your task to check them.</p>}</>}>
+       notice={<>{assignmentNotice}{syncWarning && <p role="status">{syncWarning}</p>}{error&&<p role="alert">{error}</p>}{pending>0&&<p role="status">{pending} changes waiting to sync. Open your task to check them.</p>}</>}>
        {tasks.length>1 && <label>Assignment <select value={task?.id||""} disabled={busy||switching} onChange={e=>void selectTask(e.target.value)}>{!task&&<option value="" disabled>Choose a task</option>}{tasks.map(t=><option key={t.id} value={t.id}>{t.code} / {t.title} / {displayState(t)}</option>)}</select></label>}
        {task && <small>{task.managerName && "Manager · "+task.managerName+" · "}{task.priority === "high" ? "High priority · " : ""}{task.site}{task.dueAt ? " · Due "+new Date(task.dueAt).toLocaleString() : ""}</small>}
        {task && <button onClick={refreshList} disabled={busy||switching}>Refresh assignments</button>}
@@ -408,15 +469,14 @@ export default function LiveWorkspace() {
           {identity?.role==="worker" && <WorkerGuide room={room} profile={profile} task={task} pack={pack} recording={recording} busy={busy || switching} report={!!showReport}
                                        character={character} onCharacter={setCompanion} />}
         {identity && !room && <>
+          {syncWarning && <p role="status">{syncWarning}</p>}
+          {busy && <p role="status">Updating your task…</p>}
           <div className="flex flex-wrap items-center gap-2">
             {identity.role!=="worker" && <span className="badge badge-outline">{identity.name} · {identity.role}</span>}
             {(identity.role!=="worker" || pending>0 || !navigator.onLine) && <><span className={`badge ${typeof navigator !== "undefined" && navigator.onLine ? "badge-success" : "badge-warning"}`}>{typeof navigator !== "undefined" && navigator.onLine ? "Online" : "Offline"}</span>
             <span className={`badge ${pending ? "badge-warning" : "badge-success"}`}>{pending} pending sync</span>
             <button className="btn btn-sm" onClick={() => void replay()} disabled={busy || switching || recording || !navigator.onLine || !pending}>Sync now</button></>}
-            <button className="btn btn-sm" onClick={() => {
-              setError("");
-              void refresh(task?.id).catch(e => setError(message(e)));
-            }} disabled={busy || switching || recording}>Refresh</button>
+            <button className="btn btn-sm" onClick={refreshList} disabled={busy || switching || recording}>Refresh</button>
           </div>
           {syncItems.length > 0 && <div className="card card-border bg-base-100"><div className="card-body">
             <h2 className="card-title">Pending sync</h2>
@@ -495,8 +555,8 @@ export default function LiveWorkspace() {
                 {audioSelect}
                 <div className="flex flex-wrap gap-2"><button className={`btn ${recording ? "btn-error" : ""}`} onClick={() => void toggleRecording()} disabled={busy}>
                   {recording ? "Stop recording" : "Record voice"}</button>
-                  <label className="text-sm">Photo or document<input className="file-input mt-1 w-full" type="file" accept="image/png,image/jpeg,image/webp,application/pdf"
-                    onChange={(event) => { const file = event.target.files?.[0]; if (file) void capture(file, evidenceType(file.type, currentStep, task?.evidence ?? [])); event.target.value = ""; }} /></label></div>
+                  {kindPicker}<label className="text-sm">{fileKind ? "Attach "+fileKind : "Photo or document"}<input className="file-input mt-1 w-full" type="file" accept={accept} disabled={recording}
+                    onChange={(event) => { const file = event.target.files?.[0]; if (file) attach(file); event.target.value = ""; }} /></label></div>
 
               </div></div>}
 
@@ -513,9 +573,9 @@ export default function LiveWorkspace() {
                   {["photo","audio","document","form"].includes(item.type) && <button className="btn btn-xs mt-2" onClick={() => void download(`/api/v1/tasks/${task.id}/evidence/${item.id}/file`, item.label).catch((e) => setError(message(e)))}>
                     {["document","form"].includes(item.type) ? "Open document" : "Download original " + item.type}
                   </button>}
-                  {editable && !showReport && !item.supersededBy && item.type === "photo" && item.stepId === task.currentStepId &&
-                    <label className="mt-2 block text-xs">Retake photo<input className="file-input file-input-sm mt-1 w-full" type="file" accept="image/png,image/jpeg,image/webp"
-                      onChange={(event) => { const file = event.target.files?.[0]; if (file) void capture(file, "photo", item.id); event.target.value = ""; }} /></label>}
+                  {editable && !showReport && !item.supersededBy && Object.hasOwn(accepts, item.type) && item.stepId === task.currentStepId &&
+                    <label className="mt-2 block text-xs">{item.type === "photo" ? "Retake photo" : "Replace "+item.type}<input className="file-input file-input-sm mt-1 w-full" type="file" disabled={recording} accept={accepts[item.type as FileKind]}
+                      onChange={(event) => { const file = event.target.files?.[0]; if (file) void capture(file, item.type as FileKind, item.id); event.target.value = ""; }} /></label>}
                 </div>)}</div>
                 {!showReport&&<div className="space-y-3">{pack.fields.filter(field=>!editable || showReport || editing===taskKey || needsFix || field.stepId===task.currentStepId || task.conflicts.some(c=>!c.resolved && c.fieldId===field.id) || (task.stepStatus[field.stepId]==="completed" && failures.some(r=>r.stepId===field.stepId))).map((field) => {
                   const state = task.fields[field.id];
@@ -566,7 +626,8 @@ export default function LiveWorkspace() {
 
               <div className="card card-border bg-base-100"><div className="card-body">
                 <h2 className="card-title">{showReport?"Review and handoff":"Next action"}</h2>
-                {editable && !showReport && !ready && <div className="card-actions justify-end"><button className="btn btn-primary" disabled={busy || recording || taskPending || hasDraft || failures.some(r=>r.stepId===task.currentStepId)}
+                {editable && !showReport && statusText && <p role="status">{statusText}</p>}
+                {editable && !showReport && !ready && <div className="card-actions justify-end"><button className="btn btn-primary" disabled={!!statusText}
                   onClick={() => void act(`/steps/${task.currentStepId}/complete`)}>Complete step</button></div>}
                 {editable && ready && !showReport && <button className="btn btn-primary" disabled={hasDraft} onClick={()=>setEditing("")}>Review report</button>}
                 {failures.length ? failures.filter(r=>!editable || !r.stepId || task.stepStatus[r.stepId]==="completed").map((rule) => <p key={rule.ruleId} className="text-sm">⚠ {rule.reason}</p>) : <p className="text-sm">No blocking rule failures.</p>}
