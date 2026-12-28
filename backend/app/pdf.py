@@ -95,6 +95,10 @@ def _reportlab_fallback(dossier: dict, status: str) -> bytes:
     for name, field in task["fields"].items():
         rows.append([Paragraph(escape(_label(dossier, "fields", name)), cell), Paragraph(escape(_value(field)), cell),
                      field.get("state", ""), field.get("evidenceId") or "Derived / none"])
+    for calculation in task.get("calculations", []):
+        value = calculation["value"]
+        rows.append([Paragraph(escape(calculation["label"]), cell), "Not available" if value is None else str(value),
+                     "calculated", "Derived / none"])
     table = Table(rows, colWidths=[110, 150, 70, 181], repeatRows=1, hAlign="LEFT")
     table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e9eef6")),
                                ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#cbd5e1")),

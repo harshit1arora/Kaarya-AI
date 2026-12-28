@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import base64
 import json
+import math
 import uuid
 from datetime import datetime, timezone
 
@@ -156,6 +157,19 @@ def task_view(db: Session, task: Task, *, urls: bool = True) -> dict:
                             "state": "confirmed", "derivedFrom": [item["evidenceId"] for item in source.values()]}
         except (ValueError, KeyError, TypeError, ZeroDivisionError):
             pass
+    calculations = []
+    for c in pack.calculations:
+        value = None
+        try:
+            if all(fields[name]["state"] == "confirmed" for name in c.inputs):
+                value = eval_formula(c.expression, {**pack.constants, **{name: float(fields[name]["value"]) for name in c.inputs}})
+                # Hide binary rounding noise such as 0.30000000000000004.
+                value = round(value, 6) if math.isfinite(value) else None
+                if value is not None and value.is_integer():
+                    value = int(value)
+        except (ValueError, KeyError, TypeError, ZeroDivisionError):
+            pass
+        calculations.append({"id": c.id, "label": c.label, "value": value})
     evidence = []
     for e in sorted(task.evidence, key=lambda e: e.captured_at):
         url = None
@@ -193,7 +207,7 @@ def task_view(db: Session, task: Task, *, urls: bool = True) -> dict:
             "managerName": owner.display_name if (owner := db.get(Profile, task.reviewer_id)).role == "admin" else None,
             "createdAt": iso(task.created_at), "updatedAt": iso(task.updated_at),
             "dueAt": iso(task.due_at), "stepStatus": task.step_status, "currentStepId": task.current_step_id,
-            "fields": fields, "evidence": evidence, "conflicts": conflicts,
+            "fields": fields, "calculations": calculations, "evidence": evidence, "conflicts": conflicts,
             "escalations": [{"id": e.id, "reason": e.reason, "workerRequest": e.worker_request,
                              "relatedEvidenceIds": e.related_evidence_ids, "observedFacts": [], "unresolvedIssues": [],
                              "requiredQualification": e.required_qualification, "createdAt": iso(e.created_at),
