@@ -740,6 +740,19 @@ def test_task_list_does_not_slow_down_with_more_tasks(client):
     assert len(api.get("/api/v1/tasks").json()) == 6
 
 
+def test_assigning_answers_with_the_saved_task_in_few_trips(client):
+    api, _ = client
+    pack = json.loads((Path(__file__).parents[1] / "packs/synthetic-meter.json").read_text(encoding="utf-8"))
+    seen = []
+    event.listen(api.app.state.test_session_factory.kw["bind"], "before_cursor_execute", lambda *args: seen.append(args[2]))
+    reply = api.post("/api/v1/tasks", json={"code": "FAST-1", "title": "Fast", "packId": pack["id"], "packVersion": pack["version"],
+                                            "assigneeId": "worker", "reviewerId": "reviewer"})
+    assert reply.status_code == 201, reply.text
+    # The live database is far from the server, so every trip is felt by the manager.
+    assert len(seen) <= 10, "\n".join(seen)
+    assert reply.json() == api.get("/api/v1/tasks/" + reply.json()["id"]).json()
+
+
 def test_one_slow_upload_does_not_freeze_everyone(client, monkeypatch):
     import asyncio
     import httpx

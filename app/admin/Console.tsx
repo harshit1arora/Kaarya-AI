@@ -143,7 +143,10 @@ export default function Console() {
     revision.version > detail.version
   );
   const admin = me?.role === "admin";
-  const workers = people.filter((u) => u.role === "worker");
+  // Guests from before practice was kept separate cannot sign back in for a task.
+  const workers = people.filter(
+    (u) => u.role === "worker" && (u.email || u.name !== "Guest worker"),
+  );
   const pending = tasks.filter((t) => t.state === "Expert Review"),
     approved = tasks.filter((t) => t.state === "Reviewed");
   const late = tasks.filter(
@@ -199,6 +202,13 @@ export default function Console() {
   async function refresh() {
     if (!configured())
       throw Error("The team console needs a connected backend.");
+    const all = Promise.all([
+      request<Task[]>("/api/v1/tasks"),
+      request<Pack[]>("/api/v1/packs"),
+      request<Person[]>("/api/v1/users"),
+    ]);
+    // Who is asking decides what to do, so a refusal here is handled below.
+    all.catch(() => {});
     const user = await request<Person>("/api/v1/me");
     if (user.role === "worker") {
       window.location.replace("/app/live");
@@ -206,17 +216,15 @@ export default function Console() {
     }
     if (user.role !== "admin")
       throw Error("This account has no console access.");
-    const [rows, library, directory] = await Promise.all([
-      request<Task[]>("/api/v1/tasks"),
-      request<Pack[]>("/api/v1/packs"),
-      user.role === "admin"
-        ? request<Person[]>("/api/v1/users")
-        : Promise.resolve([]),
-    ]);
+    const [rows, library, directory] = await all;
     setMe(user);
     setPeople(directory);
     setPacks(library);
     setTasks(rows);
+  }
+  // The server answers a change with the saved task, so nothing needs reloading.
+  function keep(saved: Task) {
+    setTasks((old) => [saved, ...old.filter((t) => t.id !== saved.id)]);
   }
   useEffect(() => {
     if (!mounted.current) {
@@ -310,10 +318,8 @@ export default function Console() {
       (filter === "All" || status(t) === filter) &&
       match(t.title, t.code, t.assignee, t.site),
   );
-  const peopleList = people.filter(
-    (u) =>
-      u.role === "worker" &&
-      match(u.name, u.email, u.profession, u.qualification),
+  const peopleList = workers.filter((u) =>
+    match(u.name, u.email, u.profession, u.qualification),
   );
   const heading = (title: string, extra?: React.ReactNode) => (
     <div className="ad-line">
@@ -674,8 +680,10 @@ export default function Console() {
               busy={busy}
               save={(body) =>
                 run(async () => {
-                  await retryOnce(() => post("/api/v1/tasks", body));
-                  await refresh();
+                  const saved = await retryOnce(() =>
+                    post("/api/v1/tasks", body),
+                  );
+                  keep(saved as Task);
                   go("Assignments");
                   notify("Task assigned");
                 })
@@ -699,7 +707,7 @@ export default function Console() {
                     mutate(detail, "/review", body, id),
                   );
                   setDetail(updated as Task);
-                  await refresh();
+                  keep(updated as Task);
                   notify(
                     body.decision === "return"
                       ? "Changes requested"

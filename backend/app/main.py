@@ -140,7 +140,9 @@ def create_task(body: TaskCreate, db: Session = Depends(get_db), user: Profile =
     task = Task(id=uid("T"), code=body.code, title=body.title, pack_id=body.packId,
                 pack_version=body.packVersion, assignee_id=body.assigneeId, reviewer_id=reviewer.user_id, site=body.site,
                 location=body.location, priority=body.priority, due_at=body.dueAt, current_step_id=steps[0].id,
-                step_status={s.id: "not-started" for s in steps}, synthetic=pack.synthetic)
+                step_status={s.id: "not-started" for s in steps}, synthetic=pack.synthetic,
+                # Known to be empty, so the reply does not ask the database for each one.
+                evidence=[], candidates=[], conflicts=[], escalations=[], messages=[], reviews=[])
     db.add(task)
     try:
         db.flush()
