@@ -1,5 +1,6 @@
 import {
   advance,
+  answerOnly,
   inspect,
   organizerIssue,
   recordField,
@@ -163,7 +164,10 @@ export function turn(
         : value.replace(/[०-९]/g, (d) => String(d.charCodeAt(0) - 2406));
   }
   if (!answer) return stay("Choose one of the listed options.");
-  const task = recordField(t, field, step.id, answer);
+  const task = recordField(
+    t, field, step.id, answer,
+    field.type === "text" ? answerOnly(answer, field.label) : answer,
+  );
   const issue = inspect(p, task).failures.find((x) => x.ruleId === field.id);
   if (issue) return stay(issue.reason);
   return {
