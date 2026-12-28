@@ -138,6 +138,7 @@ def evaluate(task: Task, pack: TaskPackSpec) -> list[dict]:
         elif field.type == "boolean" and type(item.value) is not bool:
             add(f"boolean/{field.id}", "datatype", "fail", "Value must be true or false", [item.evidence_id], field.stepId)
 
+    titles = {step.id: step.title for step in pack.steps}
     for step in pack.steps:
         if not step.mandatory and task.step_status.get(step.id) == "not-started":
             continue
@@ -150,7 +151,7 @@ def evaluate(task: Task, pack: TaskPackSpec) -> list[dict]:
         if task.step_status.get(step.id) == "completed":
             for dep in step.dependsOn:
                 if task.step_status.get(dep) != "completed":
-                    add(f"dependency/{step.id}/{dep}", "dependency", "fail", f"Step {dep} must be completed first", step=step.id)
+                    add(f"dependency/{step.id}/{dep}", "dependency", "fail", f'Complete "{titles.get(dep, dep)}" first', step=step.id)
 
     for evidence in task.evidence:
         if evidence.status == "processing" and not evidence.superseded_by:

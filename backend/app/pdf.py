@@ -30,11 +30,15 @@ def _when(value: str | None) -> str:
     return datetime.fromisoformat(value).astimezone(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
 
 
-def render_dossier(dossier: dict, status: str) -> bytes:
+def render_html(dossier: dict, status: str) -> str:
     env = Environment(loader=FileSystemLoader(Path(__file__).parent / "templates"), autoescape=select_autoescape())
     env.filters.update(value=_value, when=_when)
     env.globals["label"] = lambda kind, key: _label(dossier, kind, key)
-    html = env.get_template("dossier.html").render(dossier=dossier, status=status)
+    return env.get_template("dossier.html").render(dossier=dossier, status=status)
+
+
+def render_dossier(dossier: dict, status: str) -> bytes:
+    html = render_html(dossier, status)
     try:
         from weasyprint import HTML
         return HTML(string=html).write_pdf()
