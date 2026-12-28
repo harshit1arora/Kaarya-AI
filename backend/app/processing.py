@@ -112,6 +112,16 @@ _HINDI_TOKENS.update({_nfc(k): v for k, v in {
 # \b does not work after Devanagari vowel signs, so word ends are spelled out.
 # The danda (U+0964, U+0965) is punctuation inside the Devanagari block, so it is left out.
 _END = r"(?![\w\u0900-\u0963\u0966-\u097F])"
+# How workers name common units in Hindi. Keys are the singular English word in the checklist.
+_UNIT_NAMES = {"pack": ("packet", "पैक", "पैकेट"), "packet": ("pack", "पैक", "पैकेट"),
+               "package": ("packet", "pack", "पैक", "पैकेट"),
+               "box": ("carton", "dibba", "dibbe", "dabba", "dabbe", "peti", "डिब्बा", "डिब्बे", "डब्बा", "डब्बे", "बॉक्स", "पेटी", "पेटियाँ", "पेटियां"),
+               "carton": ("box", "डिब्बा", "डिब्बे", "कार्टन"), "hour": ("ghanta", "ghante", "घंटा", "घंटे", "घण्टे"),
+               "battery": ("बैटरी", "बैटरियाँ", "बैटरियां"), "cone": ("कोन",), "marker": ("मार्कर",),
+               "piece": ("पीस", "नग"), "bag": ("बैग", "थैला", "थैले", "बोरी", "बोरियाँ"), "kwh": ("unit", "यूनिट"),
+               "litre": ("liter", "लीटर"), "metre": ("meter", "मीटर"), "bottle": ("बोतल", "बोतलें"), "kit": ("किट",),
+               "switch": ("स्विच",), "fitting": ("फिटिंग", "फ़िटिंग"), "bulb": ("बल्ब",)}
+_HINDI_NAMES = "|".join(sorted({unicodedata.normalize("NFC", n) for names in _UNIT_NAMES.values() for n in names if n > "\u0900"}, key=len, reverse=True))
 _NUMBER_WORD = "|".join(sorted([*_UNITS, *_TEENS, *_TENS, *_SCALES, *_HINDI_TOKENS,
                                "hundred", "point", "and", "oh", "double", "triple"], key=len, reverse=True))
 # Speech-to-text writes some compounds as one word ("twentyone"), so a tens word may run into its unit.
@@ -133,7 +143,7 @@ def _number_phrase(text: str) -> tuple[list[str], int]:
     if tokens and re.match(rf"\s*(?:and\s+)?(?:{'|'.join(_TENS)}|hundred|thousand)\w+", text[position:], re.IGNORECASE):
         return [], position
     # An unrecognised Hindi word after a Hindi number may be more of it ("चार हज़ार ढाई सौ").
-    if hindi and not re.match(rf"\s*(?:$|[.,;!?।]|(?:है|हैं|था|थी|और|लेकिन|यूनिट|kwh|units?){_END})",
+    if hindi and not re.match(rf"\s*(?:$|[.,;!?।]|(?:है|हैं|था|थी|और|लेकिन|यूनिट|kwh|units?|{_HINDI_NAMES}){_END})",
                               text[position:], re.IGNORECASE):
         return [], position
     return tokens, position
@@ -273,14 +283,6 @@ _OTHER_UNIT = re.compile(
 _WRITTEN_SOURCE = re.compile(r"\b(?:list|register|slip|record|sheet|invoice|book)\b|रजिस्टर|सूची|पर्ची", re.IGNORECASE)
 _FILLER = re.compile(_BEGIN + r"(?:it'?s|it is|there are|there is|i see|i can see|i counted|total|only|just|exactly|है|हैं|hai|hain|कुल|kul|sirf|mile|mila|mili|gine|dikh|rahe|raha|rahi|"
                      r"सिर्फ|सिर्फ़|केवल|मिले|मिला|मिली|गिने|दिख|रहे|रहा|रही)" + _END, re.IGNORECASE)
-# How workers name common units in Hindi. Keys are the singular English word in the checklist.
-_UNIT_NAMES = {"pack": ("packet", "पैक", "पैकेट"), "packet": ("pack", "पैक", "पैकेट"),
-               "package": ("packet", "pack", "पैक", "पैकेट"),
-               "box": ("carton", "dibba", "dibbe", "dabba", "dabbe", "peti", "डिब्बा", "डिब्बे", "डब्बा", "डब्बे", "बॉक्स", "पेटी", "पेटियाँ", "पेटियां"),
-               "carton": ("box", "डिब्बा", "डिब्बे", "कार्टन"), "hour": ("ghanta", "ghante", "घंटा", "घंटे", "घण्टे"),
-               "battery": ("बैटरी", "बैटरियाँ", "बैटरियां"), "cone": ("कोन",), "marker": ("मार्कर",),
-               "piece": ("पीस", "नग"), "bag": ("बैग", "थैला", "थैले", "बोरी", "बोरियाँ"), "kwh": ("unit", "यूनिट"),
-               "litre": ("liter", "लीटर"), "metre": ("meter", "मीटर"), "bottle": ("बोतल", "बोतलें"), "kit": ("किट",)}
 _VAGUE = {"number", "count", "total", "received", "registered", "expected", "listed", "observed", "recorded",
           "visible", "sealed", "reading", "value", "included", "returned"}
 

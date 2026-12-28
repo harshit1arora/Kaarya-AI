@@ -753,6 +753,16 @@ def test_assigning_answers_with_the_saved_task_in_few_trips(client):
     assert reply.json() == api.get("/api/v1/tasks/" + reply.json()["id"]).json()
 
 
+def test_delivery_checklist_understands_everyday_answers():
+    from app.processing import extract_fields
+    from app.schemas import TaskPackSpec
+    pack = TaskPackSpec.model_validate_json((Path(__file__).parents[1] / "packs/delivery-count.json").read_text(encoding="utf-8"))
+    for said in ("24", "I counted 24 switches.", "24 स्विच हैं।", "चौबीस स्विच हैं।", "मुझे चौबीस स्विच मिले"):
+        assert [(f["fieldId"], f["value"]) for f in extract_fields(said, pack, "count")] == [("counted", 24)], said
+    for unsure in ("Um, around twenty.", "करीब बीस।", "दो स्विच टूटे हैं", "24 स्विच चाहिए", "चौबीस डिब्बे हैं", "चार हज़ार ढाई सौ"):
+        assert not extract_fields(unsure, pack, "count"), unsure
+
+
 def test_one_slow_upload_does_not_freeze_everyone(client, monkeypatch):
     import asyncio
     import httpx

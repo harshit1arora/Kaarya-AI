@@ -1,0 +1,28 @@
+{
+  "id": "delivery-count",
+  "version": "1",
+  "title": "Switch delivery count",
+  "subtitle": "Count what arrived, then check it against the slip",
+  "organizer": "Kaarya AI practice",
+  "taskType": "Electrician",
+  "synthetic": true,
+  "steps": [
+    {"id": "count", "order": 1, "title": "Count the switches", "titleHi": "स्विच गिनें",
+     "instruction": "Count the switches you received and say the number.", "instructionHi": "मिले हुए स्विच गिनें और संख्या बोलें।",
+     "fieldIds": ["counted"], "evidenceRequired": [], "dependsOn": [], "mandatory": true},
+    {"id": "slip", "order": 2, "title": "Check the slip", "titleHi": "पर्ची जाँचें",
+     "instruction": "Photograph the delivery slip so the quantity is clear.", "instructionHi": "डिलीवरी पर्ची की फ़ोटो लें, मात्रा साफ़ दिखे।",
+     "fieldIds": ["quantity"], "evidenceRequired": [{"type": "document", "label": "Delivery slip", "min": 1}], "dependsOn": ["count"], "mandatory": true}
+  ],
+  "fields": [
+    {"id": "counted", "label": "Switches received", "labelHi": "मिले हुए स्विच", "type": "number", "required": true, "stepId": "count", "sourceKind": "measured",
+     "range": {"min": 0, "max": 10000}, "aliases": ["switches", "received", "counted", "count", "स्विच", "गिनती"]},
+    {"id": "quantity", "label": "Listed quantity", "labelHi": "लिखी हुई मात्रा", "type": "number", "required": true, "stepId": "slip", "sourceKind": "reported",
+     "range": {"min": 0, "max": 10000}, "aliases": ["listed", "मात्रा"]}
+  ],
+  "authorityBoundaries": ["The worker does not decide whether the line can be switched on"],
+  "escalationTriggers": ["switch the line on", "switch on the line", "turn on the line", "लाइन चालू"],
+  "calculations": [
+    {"id": "difference", "label": "Received minus slip", "expression": "counted - quantity", "inputs": ["counted", "quantity"], "description": "Below zero means items are missing"}
+  ]
+}
