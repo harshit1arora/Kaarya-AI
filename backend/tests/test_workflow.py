@@ -112,6 +112,16 @@ def test_bridge_token_enrolls_and_rejects_tampering(monkeypatch):
         enrolled = current_user(f"Bearer kaarya.{encoded}.{signature}", db)
         assert enrolled.role == "admin"
         assert enrolled.verified_email == "admin@example.com"
+
+        def team_session(flag):
+            claims = dict(payload, sub="c"*64, email=None, emailVerified=False, teamAdmin=flag)
+            data = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+            mac = hmac.new(secret.encode(), data.encode(), hashlib.sha256).hexdigest()
+            return current_user(f"Bearer kaarya.{data}.{mac}", db)
+        assert team_session(True).role == "admin"
+        with pytest.raises(HTTPException) as denied:
+            team_session(False)
+        assert denied.value.status_code == 403
         altered = signature[:-1] + ("0" if signature[-1] != "0" else "1")
         with pytest.raises(HTTPException) as error:
             current_user(f"Bearer kaarya.{encoded}.{altered}", db)
@@ -467,3 +477,50 @@ def test_audit_verifier_detects_modified_database_event(client):
         event.detail = {"changed": True}
         db.commit()
     assert api.get(path).json() == {"valid": False, "brokenAt": 1}
+
+def test_admin_directory_permissions_and_deadline(client):
+    api, acting = client
+    people = api.get("/api/v1/users").json()
+    assert len(people) == 4 and all(p["joined"] for p in people)
+    assert api.post("/api/v1/users/worker/role", json={"role": "admin"}).status_code == 403
+    assert api.post("/api/v1/users/admin/role", json={"role": "worker"}).status_code == 403
+    spec = api.get("/api/v1/packs").json()[0]
+    body = dict(code="DIR-1", title="Assignment", packId=spec["id"], packVersion=spec["version"],
+                reviewerId="reviewer", assigneeId="worker", dueAt="2001-01-01T00:00:00Z")
+    assert api.post("/api/v1/tasks", json=body).status_code == 422
+    body["dueAt"] = "2099-01-01T00:00:00Z"
+    created = api.post("/api/v1/tasks", json=body)
+    assert created.status_code == 201 and created.json()["dueAt"].startswith("2099")
+    assert api.post("/api/v1/users/reviewer/role", json={"role": "worker"}).status_code == 409
+    for role in ("worker", "reviewer"):
+        acting["id"] = role
+        assert api.get("/api/v1/users").status_code == 403
+        assert api.post("/api/v1/tasks", json=body).status_code == 403
+
+
+def test_manager_direct_approval_scope(client):
+    from app.models import Task, Escalation
+    api, acting = client
+    pack = api.get("/api/v1/packs").json()[0]
+    result = api.post("/api/v1/tasks", json=dict(
+        code="DIRECT", title="Check count", packId=pack["id"], packVersion=pack["version"],
+        assigneeId="worker"))
+    assert result.status_code == 201
+    record = result.json()
+    assert record["reviewerId"] == "admin" and record["managerName"] == "Admin"
+    with api.app.state.test_session_factory() as db:
+        db.add(Profile(user_id="different-admin", display_name="Other manager", role="admin"))
+        db.get(Task, record["id"]).state = "Expert Review"
+        db.add(Escalation(id="Q", task_id=record["id"], reason="Safety", worker_request="Is it safe?"))
+        db.commit()
+    path = "/api/v1/tasks/" + record["id"] + "/review"
+    approval = dict(decision="sign_off", remarks="Record checked")
+    for actor in ("worker", "reviewer", "different-admin"):
+        acting["id"] = actor
+        assert command(api, path, record["version"], approval).status_code == 403
+    acting["id"] = "admin"
+    assert command(api, path, record["version"], dict(approval, conclusion="Safe")).status_code == 422
+    approved = command(api, path, record["version"], approval)
+    assert approved.status_code == 200
+    assert approved.json()["reviewer"]["conclusion"] is None
+    assert approved.json()["escalations"][0]["status"] == "open"

@@ -19,7 +19,7 @@ export async function POST(req: NextRequest) {
     const profile = ticket.getPayload();
     if (!profile?.sub || !profile.email_verified || !profile.email) return fail();
     await startSession(createHash("sha256").update("google:" + profile.sub).digest("hex"), (profile.name || profile.email).slice(0,80),profile.email);
-    return NextResponse.redirect(new URL("/app", req.url), 303);
+    return NextResponse.redirect(new URL(process.env.NEXT_PUBLIC_BACKEND_URL ? "/admin" : "/app", req.url), 303);
   } catch { return fail(); }
 }
 export function GET(req: NextRequest) {

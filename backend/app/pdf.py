@@ -80,7 +80,7 @@ def _reportlab_fallback(dossier: dict, status: str) -> bytes:
     font = _use_indic_font(styles)
     cell = styles["Normal"].clone("Cell", fontSize=7, leading=9)
     task = dossier["task"]
-    blocks = [Paragraph("KAARYA AI - Expert dossier", styles["Title"]),
+    blocks = [Paragraph("KAARYA AI - Task report" if task.get("managerName") else "KAARYA AI - Expert dossier", styles["Title"]),
               Paragraph(f"{escape(status)} | Generated {escape(_when(dossier['generatedAt']))}", styles["Normal"]), Spacer(1, 12),
               Paragraph(escape(task["title"]), styles["Heading2"]),
               Paragraph(f"{escape(task['code'])} | Pack {escape(task['packId'])} v{escape(task['packVersion'])}", styles["Normal"])]
@@ -110,9 +110,12 @@ def _reportlab_fallback(dossier: dict, status: str) -> bytes:
             blocks.append(Paragraph(escape(f"{rule['result'].upper()} {rule['ruleId']}: {rule['reason']}"), styles["Normal"]))
     for escalation in task["escalations"]:
         blocks.append(Paragraph(escape(f"Escalation: {escalation['workerRequest']} ({escalation['status']})"), styles["Normal"]))
-    blocks.append(Paragraph("Expert review", styles["Heading2"]))
+    manager = task.get("managerName")
+    blocks.append(Paragraph("Manager review" if manager else "Expert review", styles["Heading2"]))
+    if manager:
+        blocks.append(Paragraph("Approval covers the task record only. Professional questions require separate assessment.", styles["Normal"]))
     review = task["reviewer"]
-    signature = (review.get("name") or "Awaiting qualified reviewer", review.get("qualification"), _when(review.get("signedAt")))
+    signature = (review.get("name") or manager or "Awaiting qualified reviewer", review.get("qualification"), _when(review.get("signedAt")))
     blocks.append(Paragraph(escape(" | ".join(part for part in signature if part)), styles["Normal"]))
     if review.get("conclusion"):
         blocks.append(Paragraph(escape(review["conclusion"]), styles["Normal"]))

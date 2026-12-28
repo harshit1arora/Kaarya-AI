@@ -10,6 +10,10 @@ class Profile(Base):
     __tablename__ = "profiles"
     user_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     display_name: Mapped[str] = mapped_column(String(160))
+    profession: Mapped[str | None] = mapped_column(String(100))
+    contact_email: Mapped[str | None] = mapped_column(String(254))
+    provider: Mapped[str | None] = mapped_column(String(32))
+    enrolled_at: Mapped[object | None] = mapped_column(DateTime(timezone=True), default=utcnow)
     verified_email: Mapped[str | None] = mapped_column(String(254))
     role: Mapped[str] = mapped_column(String(20), default="worker")
     qualification: Mapped[str | None] = mapped_column(String(200))

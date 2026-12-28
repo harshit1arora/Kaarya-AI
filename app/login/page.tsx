@@ -18,9 +18,10 @@ export default async function Login(props: {
   searchParams: Promise<{ mode?: string; error?: string }>;
 }) {
   const searchParams = await props.searchParams;
-  if (await currentWorker()) redirect("/app");
+  const staff = searchParams.mode === "admin";
+  if (await currentWorker()) redirect(process.env.NEXT_PUBLIC_BACKEND_URL ? "/admin" : "/app");
   const signup = searchParams.mode === "signup";
-  const mode = signup ? "signup" : "login";
+  const mode = signup ? "signup" : staff ? "admin" : "login";
   const google = process.env.GOOGLE_CLIENT_ID?.trim();
   return (
     <main className="space-shell ka-access">
@@ -43,6 +44,7 @@ export default async function Login(props: {
             {[
               ["login", "Log in"],
               ["signup", "Sign up"],
+              ...(process.env.NEXT_PUBLIC_BACKEND_URL ? [["admin","Admin"]] : []),
             ].map(([id, label]) => (
               <Link
                 key={id}
@@ -53,11 +55,11 @@ export default async function Login(props: {
               </Link>
             ))}
           </nav>
-          <h1>{signup ? "Create your account" : "Welcome back"}</h1>
+          <h1>{signup ? "Create your account" : staff ? "Team console" : "Welcome back"}</h1>
           <p>
             {signup
               ? "Choose your profession and companion next."
-              : "Log in to continue your work."}
+              : staff ? "Assign work and check your team’s submissions." : "Log in to continue your work."}
           </p>
           {searchParams.error && (
             <p role="alert">
@@ -99,11 +101,11 @@ export default async function Login(props: {
             </label>
             <PasswordField signup={signup} />
             <button className="space-action">
-              {signup ? "Create account" : "Log in"}
+              {signup ? "Create account" : staff ? "Open console" : "Log in"}
               <ArrowRight size={18} />
             </button>
           </form>
-          {process.env.KARYA_DEMO_MODE !== "false" && <form action="/api/account" method="post" className="ka-guest">
+          {!staff && process.env.KARYA_DEMO_MODE !== "false" && <form action="/api/account" method="post" className="ka-guest">
             <input type="hidden" name="mode" value="guest" />
             <button>
               Try it now as a guest <ArrowRight size={16} />

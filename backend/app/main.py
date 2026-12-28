@@ -46,7 +46,9 @@ def me(user: Profile = Depends(current_user)):
 
 @app.get("/api/v1/users")
 def list_users(db: Session = Depends(get_db), user: Profile = Depends(require_role("admin"))):
-    return [{"id": p.user_id, "name": p.display_name, "email": p.verified_email,
+    return [{"id": p.user_id, "name": p.display_name, "email": p.verified_email or p.contact_email,
+             "verified": bool(p.verified_email), "provider": p.provider or ("Google" if p.verified_email else "Unknown"),
+             "profession": p.profession, "joined": iso(p.enrolled_at),
              "role": p.role, "qualification": p.qualification}
             for p in db.scalars(select(Profile).order_by(Profile.display_name)).all()]
 
@@ -57,6 +59,11 @@ def set_user_role(user_id: str, body: UserRoleIn, db: Session = Depends(get_db),
     target = db.get(Profile, user_id)
     if not target:
         raise HTTPException(404, "User must sign in once before assigning a role")
+    if target.role == "admin" or body.role == "admin":
+        raise HTTPException(403, "Admin access is managed by the project owner")
+    if target.role != body.role and db.scalar(select(Task.id).where(
+            ((Task.assignee_id == user_id) | (Task.reviewer_id == user_id)), Task.state != "Reviewed").limit(1)):
+        raise HTTPException(409, "Finish active assignments before changing this role")
     if body.role == "reviewer" and not (body.qualification or "").strip():
         raise HTTPException(422, "Reviewer qualification is required")
     target.role = body.role
@@ -77,7 +84,7 @@ def import_pack(pack: TaskPackSpec, db: Session = Depends(get_db), user: Profile
 
 @app.get("/api/v1/packs")
 def list_packs(db: Session = Depends(get_db), user: Profile = Depends(current_user)):
-    return [{"id": p.id, "version": p.version, "title": p.spec["title"], "synthetic": p.spec.get("synthetic", False)}
+    return [{"id": p.id, "version": p.version, "title": p.spec["title"], "taskType": p.spec.get("taskType", ""), "synthetic": p.spec.get("synthetic", False)}
             for p in db.scalars(select(TaskPack)).all()]
 
 
@@ -91,22 +98,26 @@ def get_pack(pack_id: str, version: str, db: Session = Depends(get_db), user: Pr
 
 @app.post("/api/v1/tasks", status_code=201)
 def create_task(body: TaskCreate, db: Session = Depends(get_db), user: Profile = Depends(require_role("admin"))):
+    if not body.code.strip() or not body.title.strip() or len(body.site) > 200 or len(body.location) > 200:
+        raise HTTPException(422, "Check the task code, title and site")
+    if body.dueAt and body.dueAt <= utcnow():
+        raise HTTPException(422, "Choose a future deadline")
     pack_row = db.get(TaskPack, (body.packId, body.packVersion))
     if not pack_row:
         raise HTTPException(404, "Pack version not found")
     assignee = db.get(Profile, body.assigneeId)
-    reviewer = db.get(Profile, body.reviewerId)
+    reviewer = user if body.reviewerId is None else db.get(Profile, body.reviewerId)
     if not assignee or assignee.role != "worker":
         raise HTTPException(422, "Assignee must be an enrolled worker")
-    if not reviewer or reviewer.role != "reviewer" or not reviewer.qualification:
+    if body.reviewerId is not None and (not reviewer or reviewer.role != "reviewer" or not reviewer.qualification):
         raise HTTPException(422, "Reviewer must have an enrolled qualification")
     if db.scalar(select(Task).where(Task.code == body.code)):
         raise HTTPException(409, "Task code already exists")
     pack = TaskPackSpec.model_validate(pack_row.spec)
     steps = sorted(pack.steps, key=lambda s: s.order)
     task = Task(id=uid("T"), code=body.code, title=body.title, pack_id=body.packId,
-                pack_version=body.packVersion, assignee_id=body.assigneeId, reviewer_id=body.reviewerId, site=body.site,
-                location=body.location, priority=body.priority, current_step_id=steps[0].id,
+                pack_version=body.packVersion, assignee_id=body.assigneeId, reviewer_id=reviewer.user_id, site=body.site,
+                location=body.location, priority=body.priority, due_at=body.dueAt, current_step_id=steps[0].id,
                 step_status={s.id: "not-started" for s in steps}, synthetic=pack.synthetic)
     db.add(task)
     db.flush()
@@ -528,7 +539,7 @@ def submit(task_id: str, idempotency_key: str | None = Header(default=None), if_
         return task_view(db, task)
     task.state = "Expert Review"
     task.version += 1
-    audit(db, task, user, "Submitted for expert review", {"taskVersion": task.version})
+    audit(db, task, user, "Submitted to manager" if db.get(Profile, task.reviewer_id).role == "admin" else "Submitted for expert review", {"taskVersion": task.version})
     db.flush()
     db.expire(task, ["audit"])
     from .pdf import render_dossier
@@ -546,8 +557,11 @@ def submit(task_id: str, idempotency_key: str | None = Header(default=None), if_
 @app.post("/api/v1/tasks/{task_id}/review")
 def review(task_id: str, body: ReviewIn, idempotency_key: str | None = Header(default=None),
            if_match: str | None = Header(default=None), db: Session = Depends(get_db),
-           user: Profile = Depends(require_role("reviewer"))):
+           user: Profile = Depends(require_role("admin", "reviewer"))):
     task = get_task(db, task_id, user, write=True)
+    manager = user.role == "admin"
+    if manager and task.reviewer_id != user.user_id:
+        raise HTTPException(403, "Only the assigning manager can decide this submission")
     if task.state != "Expert Review":
         raise HTTPException(409, "Task is not awaiting expert review")
     body.remarks = body.remarks.strip()
@@ -560,7 +574,13 @@ def review(task_id: str, body: ReviewIn, idempotency_key: str | None = Header(de
             raise HTTPException(422, "Choose a valid step and explain the correction")
         body.conclusion = None
         detail.update(stepId=step_id, baseline=step_digest(task, pack, step_id))
-    if body.decision == "sign_off" and (not body.conclusion or not user.qualification):
+    if manager and body.decision == "sign_off":
+        if body.conclusion:
+            raise HTTPException(422, "Manager approval cannot include a professional conclusion")
+        if not body.remarks:
+            raise HTTPException(422, "Add feedback for the worker")
+        detail["scope"] = "record completeness only"
+    elif body.decision == "sign_off" and (not body.conclusion or not user.qualification):
         raise HTTPException(422, "Sign-off requires a conclusion and a registered qualification")
     key, version = _headers(idempotency_key, if_match)
     if not mutation(db, task, user, key, version, body.model_dump()):
@@ -572,13 +592,15 @@ def review(task_id: str, body: ReviewIn, idempotency_key: str | None = Header(de
                   decision=body.decision, conclusion=body.conclusion, remarks=body.remarks))
     task.state = "Reviewed" if body.decision == "sign_off" else "In Progress"
     task.version += 1
+    # Administrative acceptance does not resolve professional questions.
     for e in task.escalations:
-        if e.status in ("open", "under-review"):
+        if not manager and e.status in ("open", "under-review"):
             e.status = "answered" if body.decision == "sign_off" else "returned"
             e.reviewer_remarks = body.remarks
             e.reviewed_by = user.user_id
             e.reviewed_at = utcnow()
-    audit(db, task, user, "Professional conclusion recorded" if body.decision == "sign_off" else "Task returned",
+    approval = "Manager approved task record" if manager else "Professional conclusion recorded"
+    audit(db, task, user, approval if body.decision == "sign_off" else "Task returned",
           detail)
     db.flush()
     db.expire(task, ["reviews", "audit"])
