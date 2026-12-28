@@ -339,6 +339,20 @@ body .voice-room .room-notices p {
   margin: 0;
   font-size: inherit;
 }
+.room-consent {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--room-line);
+  border-radius: 20px;
+  background: var(--surface);
+}
+body .voice-room .room-consent p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  text-align: center;
+}
 .room-entry {
   grid-template-columns: minmax(0, 1fr);
   width: min(100%, 700px);
